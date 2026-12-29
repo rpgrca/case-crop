@@ -32,8 +32,8 @@
     fullPrior: 0.04,     // small bonus for "no crop needed"
     evidenceWeight: 0.25,
     cutPenalty: 0.6,
-    areaWeight: 0.15,
-    aspectWeight: 0.2,
+    areaWeight: 0.25,
+    aspectWeight: 0.4,
     aspectSigma: 0.2,
     minSideFraction: 0.2,
     tinyTrim: 0.012,     // insets smaller than this on every side -> no crop
@@ -369,6 +369,7 @@
     var cInt = buildIntegral(content, w, h);
     var artInt = buildIntegral(artMap, w, h);
     var satInt = buildIntegral(meanSat, w, h);
+    var lumaInt = buildIntegral(luma, w, h);
     var rInt = buildIntegral(R, w, h);
     var gInt = buildIntegral(G, w, h);
     var bInt = buildIntegral(B, w, h);
@@ -525,7 +526,12 @@
         var contentGate = clamp01((insideC - 0.42) / 0.32);
         var satGate = clamp01((iSat - 0.17) / 0.11);
         var artGate = 0.35 * contentGate + 0.65 * satGate;
-        evidence[pos] = Math.max(contentEvidence, edgeEvidence) * artGate;
+        // Clear plastic rims and outer case edges usually have BOTH a sharp
+        // colour edge and a content step, while their inner side is neutral
+        // (low artGate). Dark or pale artwork edges often lack one of those
+        // two cues, so only strongly-gated boundaries pay the full penalty.
+        var bothStrong = clamp01((contentEvidence - 0.3) / 0.3) * clamp01((edgeEvidence - 0.22) / 0.2);
+        evidence[pos] = Math.max(contentEvidence, edgeEvidence) * (1 - (1 - artGate) * bothStrong);
       }
       return evidence;
     }
@@ -743,6 +749,50 @@
         best = localBest;
       }
     }
+
+    // Outward edge snap: if a clearly stronger boundary lies just outside the
+    // chosen edge (within 3% of the image), include the plain strip up to it.
+    // This recovers dark artwork margins that carry little chroma and would
+    // otherwise be shaved off in favour of a brighter inner detail line.
+    (function () {
+      var sides = [
+        ['left', 'x0', w], ['right', 'x1', w], ['top', 'y0', h], ['bottom', 'y1', h]
+      ];
+      for (var s = 0; s < sides.length; s++) {
+        var which = sides[s][0], prop = sides[s][1], axisLen = sides[s][2];
+        var cur = which === 'left' ? best.x0 : which === 'right' ? best.x1 : which === 'top' ? best.y0 : best.y1;
+        if (cur <= 0 || cur >= axisLen) continue;
+        var arr = sideEvidence[which];
+        var curEv = arr[cur];
+        var maxOut = Math.max(2, Math.round(0.03 * axisLen));
+        var isLow = which === 'left' || which === 'top';
+        var bestPos = cur, bestEv = curEv;
+        for (var d = 1; d <= maxOut; d++) {
+          var p = isLow ? cur - d : cur + d;
+          if (p < 0 || p > axisLen) break;
+          if (!(arr[p] > curEv + 0.04 && arr[p] > bestEv)) continue;
+          // Only recover strips of very dark artwork (e.g. a black lower
+          // margin). Bright plastic rims and backdrops are left outside.
+          var stripLuma;
+          if (which === 'left' || which === 'right') {
+            stripLuma = rectMean(lumaInt, stride, Math.min(cur, p), bandTop, Math.max(cur, p), bandBottom);
+          } else {
+            stripLuma = rectMean(lumaInt, stride, bandLeft, Math.min(cur, p), bandRight, Math.max(cur, p));
+          }
+          if (stripLuma > 0.14) continue;
+          bestEv = arr[p];
+          bestPos = p;
+        }
+        if (bestPos !== cur && bestEv >= 0.25) {
+          var cand = {
+            score: best.score, x0: best.x0, x1: best.x1, y0: best.y0, y1: best.y1
+          };
+          cand[prop] = bestPos;
+          var sc = scoreRect(cand.x0, cand.y0, cand.x1, cand.y1);
+          if (sc) best = sc;
+        }
+      }
+    })();
 
     var bx0 = best.x0, bx1 = best.x1, by0 = best.y0, by1 = best.y1;
 

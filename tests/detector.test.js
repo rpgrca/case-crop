@@ -35,6 +35,10 @@ function clampByte(v) {
   return Math.max(0, Math.min(255, v));
 }
 
+function clamp01(v) {
+  return Math.max(0, Math.min(1, v));
+}
+
 /* A busy, colourful "cover artwork" pixel. */
 function artPixel(x, y, w, h, seed) {
   const rnd = prng(seed + (((x * 73856093) ^ (y * 19349663)) >>> 0));
@@ -145,6 +149,91 @@ function tightPlasticCase() {
   });
 }
 
+/* Dark cover with large near-black top/bottom bands and a vivid centre. */
+function darkCover() {
+  const w = 520, h = 860;
+  const art = { x0: 18, y0: 30, x1: 498, y1: 810 }; // 480 x 780
+  const shell = { x0: 8, y0: 8, x1: 512, y1: 852 };
+  const aw = art.x1 - art.x0, ah = art.y1 - art.y0;
+  return makeImage(w, h, (x, y) => {
+    if (x >= art.x0 && x < art.x1 && y >= art.y0 && y < art.y1) {
+      const u = (x - art.x0) / aw, v = (y - art.y0) / ah;
+      const grain = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+      const n = grain - Math.floor(grain);
+      // red platform-style corner block
+      if (u < 0.18 && v < 0.21) {
+        if (u > 0.055 && u < 0.12 && v > 0.07 && v < 0.16) return [250, 248, 244];
+        return [clampByte(226 + n * 8), 8, clampByte(20 + n * 8)];
+      }
+      // organic fiery glow fading into the near-black artwork at top/bottom
+      const glow = Math.max(0, Math.min(1, (1 - Math.hypot((u - 0.5) / 0.58, (v - 0.54) / 0.5)) * 1.9));
+      const flick = 0.78 + 0.22 * Math.sin(x * 0.21 + y * 0.13);
+      const c = artPixel(x, y, aw, ah, 41);
+      let r = 5 + glow * (215 * flick + c[0] * 0.25);
+      let g = 4 + glow * (105 * flick + c[1] * 0.15) + 14 * glow * glow;
+      let b = 4 + glow * (25 + c[2] * 0.1);
+      // faint crest in the dark top area
+      const crest = Math.exp(-(Math.pow((u - 0.66) / 0.15, 2) + Math.pow((v - 0.1) / 0.045, 2)));
+      r += 24 * crest; g += 6 * crest; b += 4 * crest;
+      // small capsule-style caption and label marks in the dark lower margin
+      if (v > 0.88 && u > 0.06 && u < 0.27 && Math.floor(v * 100) % 4 === 0 && Math.floor(u * 60) % 3 === 0) { r = 150; g = 146; b = 138; }
+      if (v > 0.82 && u > 0.72 && u < 0.92 && v < 0.885) { r = 180; g = 146; b = 42; }
+      return [clampByte(r), clampByte(g), clampByte(b)];
+    }
+    if (x >= shell.x0 && x < shell.x1 && y >= shell.y0 && y < shell.y1) {
+      const e = Math.min(x - shell.x0, shell.x1 - 1 - x, y - shell.y0, shell.y1 - 1 - y);
+      const g = e < 3 ? 150 : 205 + 10 * Math.sin((x - shell.x0) * 0.09);
+      return [g, g + 1, g + 4];
+    }
+    return [250, 250, 250];
+  });
+}
+
+/* Pastel cover whose top quarter is pale/white artwork like a light backdrop,
+ * sitting just inside a neutral grey plastic rim. */
+function paleCover() {
+  const w = 520, h = 840;
+  const art = { x0: 20, y0: 34, x1: 500, y1: 816 }; // 480 x 782
+  const shell = { x0: 10, y0: 14, x1: 510, y1: 838 };
+  const aw = art.x1 - art.x0, ah = art.y1 - art.y0;
+  return makeImage(w, h, (x, y) => {
+    if (x >= art.x0 && x < art.x1 && y >= art.y0 && y < art.y1) {
+      const u = (x - art.x0) / aw, v = (y - art.y0) / ah;
+      // red platform-style corner block
+      if (u < 0.19 && v < 0.2) {
+        if (u > 0.055 && u < 0.13 && v > 0.06 && v < 0.15) return [250, 248, 244];
+        return [clampByte(226 + 6 * Math.sin(y * 0.2)), 8, 22];
+      }
+      // pale ribbon / hair at the top, blending organically into pastel tones
+      const strand = 0.5 + 0.5 * Math.sin(u * 26 + v * 18 + Math.sin(v * 9 + u * 6) * 2.2);
+      const paleR = 234 + 13 * strand, paleG = 228 + 11 * strand, paleB = 230 + 11 * strand;
+      const topness = clamp01((0.42 - v) / 0.28); // 1 at top, 0 lower down; smooth
+      const soft = topness * topness * (3 - 2 * topness);
+      // lower pastel illustration and eye highlight
+      const c = artPixel(x, y, aw, ah, 57);
+      let r = c[0] * 0.5 + 128, g = c[1] * 0.5 + 112, b = c[2] * 0.5 + 118;
+      const eye = Math.exp(-(Math.pow((u - 0.62) / 0.13, 2) + Math.pow((v - 0.5) / 0.09, 2)));
+      if (eye > 0.3) {
+        const wgt = clamp01((eye - 0.3) / 0.35);
+        r = r * (1 - wgt) + 46 * wgt;
+        g = g * (1 - wgt) + 172 * wgt;
+        b = b * (1 - wgt) + 168 * wgt;
+      }
+      return [
+        clampByte(r + (paleR - r) * soft),
+        clampByte(g + (paleG - g) * soft),
+        clampByte(b + (paleB - b) * soft)
+      ];
+    }
+    if (x >= shell.x0 && x < shell.x1 && y >= shell.y0 && y < shell.y1) {
+      const e = Math.min(x - shell.x0, shell.x1 - 1 - x, y - shell.y0, shell.y1 - 1 - y);
+      const g = e < 3 ? 150 : 212 + 9 * Math.sin((y - shell.y0) * 0.07);
+      return [g, g + 1, g + 3];
+    }
+    return [252, 252, 252];
+  });
+}
+
 function largePackshot() {
   const w = 1600, h = 2000;
   const art = { x0: 300, y0: 200, x1: 1300, y1: 1800 };
@@ -201,6 +290,20 @@ test('large images are resampled internally without changing the crop', () => {
   assert.ok(res.work.width <= defaults.maxDim && res.work.height <= defaults.maxDim);
   assert.equal(res.isFull, false);
   assertBox(cropPx(res, img.width, img.height), { x0: 300, y0: 200, x1: 1300, y1: 1800 }, 22, 'large packshot');
+});
+
+test('dark cover: keeps near-black top and bottom artwork bands', () => {
+  const img = darkCover();
+  const res = detectCover(img);
+  assert.equal(res.isFull, false);
+  assertBox(cropPx(res, img.width, img.height), { x0: 18, y0: 30, x1: 498, y1: 810 }, 12, 'dark cover');
+});
+
+test('pale-topped cover: does not mistake a light artwork top for backdrop', () => {
+  const img = paleCover();
+  const res = detectCover(img);
+  assert.equal(res.isFull, false);
+  assertBox(cropPx(res, img.width, img.height), { x0: 20, y0: 34, x1: 500, y1: 816 }, 18, 'pale cover');
 });
 
 test('options can override the target aspect ratio and thresholds', () => {

@@ -22,6 +22,8 @@ Deploying is just copying these files to any static host (GitHub Pages, Netlify,
    - Scores each pixel for artwork-ness (chroma, detail, edges).
    - Searches candidate rectangles from a coarse 2% grid, colour-edge peaks and content-step peaks, plus the bounding box of large blobs in a saturation mask.
    - Ranks rectangles by mean artwork saturation, boundary evidence, a 5:8 aspect prior, area and how little artwork is left outside — then refines each side at working-pixel resolution.
+   - Boundary gating is conditional: outer-case rims are penalised when a boundary has both a crisp colour edge and a content step inside a neutral band, while dark or pale artwork edges (black margins, white-haired/pastel tops) keep their edge evidence.
+   - A short outward snap recovers plain near-black artwork margins when a stronger printed edge lies just outside the chosen line.
    - Leaves clear/glossy plastic rims, outer case edges, shadows and studio backdrops outside the crop.
    - Flat, full-bleed cover scans are kept as the full image (no hairline trimming).
 3. **Preview & adjust**:
@@ -60,7 +62,7 @@ Deploying is just copying these files to any static host (GitHub Pages, Netlify,
 npm test        # or: node --test tests/
 ```
 
-The tests generate five synthetic scenes in memory (flat artwork, white studio packshot with clear plastic rim, saturated label on a dark speckled backdrop, tight physical case with glossy frame, and a large image that exercises internal resampling) and check the detected pixel rectangle.
+The tests generate seven synthetic scenes in memory (flat artwork, white studio packshot with clear plastic rim, saturated label on a dark speckled backdrop, tight physical case with glossy frame, a large image that exercises internal resampling, a dark cover with near-black top/bottom artwork bands, and a pale-topped pastel cover) and check the detected pixel rectangle.
 
 ## Notes & limitations
 
