@@ -849,17 +849,90 @@
 
   els.cropBtn.addEventListener('click', saveCroppedImage);
 
-  /* Global drag & drop */
-  function hasFiles(e) {
-    var dt = e.dataTransfer;
-    if (!dt) return false;
-    if (dt.types) {
-      for (var i = 0; i < dt.types.length; i++) {
-        if (dt.types[i] === 'Files') return true;
+  /* Global drag & drop.
+   * Native file drags are inconsistent across browsers and desktops: Chromium
+   * exposes "Files", Firefox adds "application/x-moz-file", and Linux file
+   * managers (Nautilus on Wayland in particular) may only advertise
+   * "text/uri-list", "text/plain" or even an empty type list until drop.
+   * We therefore cancel every drag in dragenter/dragover/drop and validate the
+   * real payload on drop. Firefox only delivers "drop" if dragover was
+   * cancelled, so this works regardless of which type list it shows. The drop
+   * overlay is shown only when the drag does not look like plain text. */
+  function classifyDrag(e) {
+    var dt = e && e.dataTransfer;
+    var info = { files: 0, fileLike: false, textOnly: false };
+    if (!dt) return info;
+    try {
+      if (dt.files && dt.files.length > 0) {
+        info.files = dt.files.length;
+        info.fileLike = true;
       }
-    }
-    return false;
+    } catch (err) { /* protected mode */ }
+    try {
+      var items = dt.items;
+      if (items && items.length) {
+        for (var j = 0; j < items.length; j++) {
+          var item = items[j];
+          if (item && (item.kind === 'file' || item.type === 'application/x-moz-file')) {
+            info.fileLike = true;
+          }
+        }
+      }
+    } catch (err2) { /* protected mode */ }
+    try {
+      var types = dt.types || [];
+      var hasText = false;
+      for (var i = 0; i < types.length; i++) {
+        var type = String(types[i]).toLowerCase();
+        if (type === 'files' || type === 'application/x-moz-file' || type === 'text/uri-list') {
+          info.fileLike = true;
+        }
+        if (type === 'text/plain' || type === 'text/html' || type === 'text/plain;charset=utf-8') {
+          hasText = true;
+        }
+      }
+      info.textOnly = hasText && !info.fileLike && info.files === 0;
+    } catch (err3) { /* ignore */ }
+    return info;
   }
+
+  function readDroppedUris(e) {
+    var dt = e && e.dataTransfer;
+    if (!dt || typeof dt.getData !== 'function') return '';
+    try {
+      return dt.getData('text/uri-list') || dt.getData('text/plain') || '';
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function collectDroppedFiles(dt) {
+    var out = [];
+    if (!dt) return out;
+    try {
+      var files = dt.files;
+      if (files) {
+        for (var i = 0; i < files.length; i++) out.push(files[i]);
+      }
+    } catch (err) { /* ignore */ }
+    if (!out.length) {
+      // Some Firefox/Linux drags expose file items but leave .files empty.
+      try {
+        var items = dt.items;
+        if (items) {
+          for (var j = 0; j < items.length; j++) {
+            var item = items[j];
+            if (item && item.kind === 'file' && typeof item.getAsFile === 'function') {
+              var file = item.getAsFile();
+              if (file) out.push(file);
+            }
+          }
+        }
+      } catch (err2) { /* ignore */ }
+    }
+    return out;
+  }
+
   function showDropOverlay() {
     if (state.view === 'landing') {
       var t = els.dropOverlay.querySelector('strong');
@@ -877,31 +950,45 @@
     document.body.classList.remove('is-dragging');
   }
 
+  // Capture phase on window: we see drag/drop before any element-level handler
+  // can stop propagation, and cancelling here is what enables the drop in Firefox.
   window.addEventListener('dragenter', function (e) {
-    if (!hasFiles(e)) return;
+    var info = classifyDrag(e);
     e.preventDefault();
-    state.dragCounter++;
-    if (state.dragCounter === 1) showDropOverlay();
-  });
+    if (!info.textOnly) {
+      try { if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; } catch (err) { /* ignore */ }
+      state.dragCounter++;
+      if (state.dragCounter === 1) showDropOverlay();
+    }
+  }, true);
   window.addEventListener('dragover', function (e) {
-    if (!hasFiles(e)) return;
+    // Always cancel here, even if types/items are empty or unfamiliar; the
+    // payload is checked on drop. This is what makes Nautilus -> Firefox work.
     e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-  });
-  window.addEventListener('dragleave', function (e) {
-    if (!hasFiles(e) && !state.dragCounter) return;
+    try { if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; } catch (err) { /* ignore */ }
+  }, true);
+  window.addEventListener('dragleave', function () {
+    if (!state.dragCounter) return;
     state.dragCounter = Math.max(0, state.dragCounter - 1);
     if (state.dragCounter === 0) hideDropOverlay();
-  });
+  }, true);
   window.addEventListener('drop', function (e) {
-    var files = e.dataTransfer && e.dataTransfer.files;
-    if (!files || !files.length) return;
+    // Never let Firefox navigate to a dropped local file.
     e.preventDefault();
     hideDropOverlay();
+    var files = collectDroppedFiles(e.dataTransfer);
+    var count = files.length;
+    if (!count) {
+      var info = classifyDrag(e);
+      if (!info.textOnly || /file:\/\//i.test(readDroppedUris(e))) {
+        showToast("The browser didn't expose the dropped file. Use Browse or paste it instead.", 'error');
+      }
+      return;
+    }
     if (state.busy || state.saving) return;
-    if (files.length > 1) showToast('Using the first dropped image.', 'info');
+    if (count > 1) showToast('Using the first dropped image.', 'info');
     loadFile(files[0]);
-  });
+  }, true);
 
   /* Paste from clipboard */
   window.addEventListener('paste', function (e) {

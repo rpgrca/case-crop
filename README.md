@@ -17,7 +17,9 @@ Deploying is just copying these files to any static host (GitHub Pages, Netlify,
 
 ## How it works
 
-1. **Drop, paste or browse** for a PNG, JPG or WebP image. Dragging anywhere on the page works, and so does dropping a new image while editing.
+1. **Drop, paste or browse** for a PNG, JPG or WebP image. Dragging anywhere on the page works, and so does dropping a new image while editing. Drag events are always cancelled on `dragenter`/`dragover`/`drop` (Firefox only delivers `drop` if `dragover` is cancelled), and the real `dataTransfer.files` payload — with an `items[].getAsFile()` fallback — is checked on drop. Chromium `Files`, Firefox `application/x-moz-file`, `text/uri-list`, empty/unfamiliar type lists, and items-only drops are recognised.
+   - Some Linux/Firefox + Nautilus combinations deliver the drag events but expose no readable file at all on drop; in that case the page stays put, does not navigate away, and tells you the browser didn't expose the file. Use **browse**, paste, Chromium, or try Firefox on Windows/X11.
+   - Supported desktop browsers: current Chrome/Chromium, Firefox and Safari. Standard file drops plus Firefox/Nautilus-style drag payloads (including items-only drops) were tested in Chromium and Firefox.
 2. **Automatic crop** runs in the browser (`detector.js`):
    - Scores each pixel for artwork-ness (chroma, detail, edges).
    - Searches candidate rectangles from a coarse 2% grid, colour-edge peaks and content-step peaks, plus the bounding box of large blobs in a saturation mask.
