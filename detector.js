@@ -352,6 +352,53 @@
     var meanGrad = boxBlur(gradMag, w, h, 1);
     var meanSat = boxBlur(sat, w, h, 2);
 
+    /* Strong red pixels mark the Nintendo Switch corner logo/banner. Its
+     * top-left corner sits on the printed artwork's top-left corner. */
+    var switchAnchor = (function () {
+      var mask = new Uint8Array(N);
+      for (var ai = 0; ai < N; ai++) {
+        var ar = R[ai], ag = G[ai], ab = B[ai];
+        if (ar > 85 && ar > ag * 1.6 + 8 && ar > ab * 1.35 + 5 && ag < 130) mask[ai] = 1;
+      }
+      var seen = new Uint8Array(N);
+      var stack = new Int32Array(N);
+      var minArea = Math.max(24, Math.floor(N * 0.0015));
+      var best = null, bestRank = Infinity;
+      for (var start = 0; start < N; start++) {
+        if (!mask[start] || seen[start]) continue;
+        var sp = 0;
+        stack[sp++] = start;
+        seen[start] = 1;
+        var area = 0, l = w, r = -1, t = h, bt = -1;
+        while (sp > 0) {
+          var idx = stack[--sp];
+          var px = idx % w, py = (idx / w) | 0;
+          area++;
+          if (px < l) l = px;
+          if (px > r) r = px;
+          if (py < t) t = py;
+          if (py > bt) bt = py;
+          var nb;
+          if (px > 0) { nb = idx - 1; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+          if (px < w - 1) { nb = idx + 1; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+          if (py > 0) { nb = idx - w; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+          if (py < h - 1) { nb = idx + w; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+        }
+        if (area < minArea || area > N * 0.25) continue;
+        var bw = r - l + 1, bh = bt - t + 1;
+        var fill = area / (bw * bh);
+        var aspect = bw / bh;
+        if (fill < 0.33 || aspect < 0.42 || aspect > 9) continue;
+        if (l > w * 0.4 || t > h * 0.35) continue;
+        var rank = (t / h) * 1.6 + (l / w) + Math.abs(Math.log(aspect)) * 0.06;
+        if (rank < bestRank) {
+          bestRank = rank;
+          best = { x0: l, y0: t, x1: r + 1, y1: bt + 1, area: area, fill: fill, aspect: aspect };
+        }
+      }
+      return best;
+    })();
+
     // Content = colourful and/or detailed: used to locate boundaries.
     var content = new Float32Array(N);
     // Art score = mainly chroma: used to compare whole rectangles. Clear
@@ -518,19 +565,31 @@
           colorDiff = bandColorContrast(b0, inA, b1, inB, b0, outA, b1, outB);
         }
 
+        var insideLuma = horiz
+          ? rectMean(lumaInt, stride, inA, b0, inB, b1)
+          : rectMean(lumaInt, stride, b0, inA, b1, inB);
         var diff = clamp01(((innerC - outerC) - 0.055) / 0.2);
         var en = clamp01((edgeMean - 0.012) / 0.11);
         var cn = clamp01((colorDiff - 0.02) / 0.13);
-        var contentEvidence = diff * (0.55 + 0.45 * Math.max(cn, en));
+        var rawContent = diff * (0.55 + 0.45 * Math.max(cn, en));
         var edgeEvidence = 0.52 * (0.35 * en + 0.65 * cn);
         var contentGate = clamp01((insideC - 0.42) / 0.32);
-        var satGate = clamp01((iSat - 0.17) / 0.11);
+        var satGate = clamp01((iSat - 0.11) / 0.12);
         var artGate = 0.35 * contentGate + 0.65 * satGate;
+        // A content step far inside the band only counts when the boundary
+        // itself has a real edge. This stops clear plastic rims, dark gradients
+        // and backdrop edges from inheriting an inner artwork edge.
+        var edgePresence = clamp01((edgeMean - 0.01) / 0.65);
+        var contentEvidence = rawContent * (0.32 + 0.68 * edgePresence);
         // Clear plastic rims and outer case edges usually have BOTH a sharp
         // colour edge and a content step, while their inner side is neutral
         // (low artGate). Dark or pale artwork edges often lack one of those
         // two cues, so only strongly-gated boundaries pay the full penalty.
-        var bothStrong = clamp01((contentEvidence - 0.3) / 0.3) * clamp01((edgeEvidence - 0.22) / 0.2);
+        var bothStrong = clamp01((rawContent - 0.3) / 0.3) * clamp01((edgeEvidence - 0.22) / 0.2);
+        // A dark inner side is more likely near-black artwork than a bright
+        // clear-plastic rim; don't suppress its edge as a plastic boundary.
+        var darkGate = clamp01((0.45 - insideLuma) / 0.22);
+        bothStrong *= (1 - 0.85 * darkGate);
         evidence[pos] = Math.max(contentEvidence, edgeEvidence) * (1 - (1 - artGate) * bothStrong);
       }
       return evidence;
@@ -611,12 +670,21 @@
       var supportAvg = count ? sumSup / count : 0;
       var ev = 0.8 * avgEv + 0.2 * supportAvg;
 
+      var anchorBonus = 0;
+      if (switchAnchor) {
+        // Soft prior only: a false red patch in the artwork cannot force a
+        // crop, but a logo corner near the best rectangle wins close calls.
+        var adx = (x0 - switchAnchor.x0) / w;
+        var ady = (y0 - switchAnchor.y0) / h;
+        anchorBonus = 0.025 * Math.exp(-(adx * adx + ady * ady) / (2 * 0.015 * 0.015));
+      }
       var score = innerC +
                   opts.evidenceWeight * ev +
                   opts.aspectWeight * aspectFit +
                   opts.areaWeight * (rectArea / N) -
                   opts.cutPenalty * outsideC * outsideFrac -
-                  0.012 * weak;
+                  0.012 * weak +
+                  anchorBonus;
 
       return {
         score: score, x0: x0, x1: x1, y0: y0, y1: y1, isFull: false,
@@ -634,6 +702,10 @@
     var posR = addEvidencePositions(baseR.positions, edgeProfileX, colContent, w, 'high');
     var posT = addEvidencePositions(baseT.positions, edgeProfileY, rowContent, h, 'low');
     var posB = addEvidencePositions(baseB.positions, edgeProfileY, rowContent, h, 'high');
+    if (switchAnchor) {
+      posL = uniqueSorted(posL.concat([switchAnchor.x0]));
+      posT = uniqueSorted(posT.concat([switchAnchor.y0]));
+    }
 
     /* ---------- 7. Saturation-blob seed ----------------------------------- */
     // Large saturated blobs usually belong to the cover art. Their union
@@ -796,17 +868,26 @@
 
     var bx0 = best.x0, bx1 = best.x1, by0 = best.y0, by1 = best.y1;
 
+    // If the detected top-left sits right on the switch logo corner, use the
+    // logo corner itself so the crop starts on the printed artwork edge.
+    if (switchAnchor && !(bx0 === 0 && bx1 === w && by0 === 0 && by1 === h)) {
+      var snapX = Math.max(2, Math.round(w * 0.006));
+      var snapY = Math.max(2, Math.round(h * 0.006));
+      if (Math.abs(bx0 - switchAnchor.x0) <= snapX) bx0 = switchAnchor.x0;
+      if (Math.abs(by0 - switchAnchor.y0) <= snapY) by0 = switchAnchor.y0;
+    }
+
     // Post-processing: avoid hairline shaves of flat covers, and extend to a
     // border-touching image edge when the opposite side is already flush.
     if (!(bx0 === 0 && bx1 === w && by0 === 0 && by1 === h)) {
       var tl = bx0 / w, tr = (w - bx1) / w, tt = by0 / h, tb = (h - by1) / h;
       var trims = [tl, tr, tt, tb];
-      var anyTrim = false, allTiny = true;
+      var anyTrim = false, allTiny = true, flushSides = 0;
       for (var ti = 0; ti < 4; ti++) {
-        if (trims[ti] > 0.0005) anyTrim = true;
+        if (trims[ti] > 0.0005) anyTrim = true; else flushSides++;
         if (trims[ti] >= opts.tinyTrim) allTiny = false;
       }
-      if (!anyTrim || allTiny) {
+      if (!anyTrim || allTiny || (flushSides >= 3 && Math.max(tl, tr, tt, tb) <= 0.05)) {
         bx0 = 0; bx1 = w; by0 = 0; by1 = h;
       } else {
         if (by0 === 0 && tb > 0 && tb <= opts.edgeSnap) by1 = h;
@@ -842,7 +923,8 @@
         seed: usedSeed,
         satSeed: satSeed,
         satScore: satScore,
-        satCandidateAccepted: usedSeed === 'saturation'
+        satCandidateAccepted: usedSeed === 'saturation',
+        anchor: switchAnchor
       }
     };
   }

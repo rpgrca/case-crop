@@ -30,7 +30,9 @@ Deploying is just copying these files to any static host (GitHub Pages, Netlify,
    - Scores each pixel for artwork-ness (chroma, detail, edges).
    - Searches candidate rectangles from a coarse 2% grid, colour-edge peaks and content-step peaks, plus the bounding box of large blobs in a saturation mask.
    - Ranks rectangles by mean artwork saturation, boundary evidence, a 5:8 aspect prior, area and how little artwork is left outside — then refines each side at working-pixel resolution.
-   - Boundary gating is conditional: outer-case rims are penalised when a boundary has both a crisp colour edge and a content step inside a neutral band, while dark or pale artwork edges (black margins, white-haired/pastel tops) keep their edge evidence.
+   - Boundary gating is conditional: outer-case rims are penalised when a boundary has both a crisp colour edge and a content step inside a neutral band, while dark or pale artwork edges (black margins, white-haired/pastel tops) keep their edge evidence. Content steps are scaled by whether the boundary itself has a real edge, so a clear plastic rim or dark gradient cannot borrow the artwork edge several pixels away.
+   - When a strong red Switch corner logo (or a Switch 2 red top banner) is detected, its top-left corner acts as a soft top-left anchor for the printed artwork. It seeds the search and snaps the crop corner when the detector lands right on it.
+   - Full-bleed artwork that runs flush to three image edges (or is trimmed by only a hair) is kept as the full image instead of shaving off a logo or promo strip at the remaining edge.
    - A short outward snap recovers plain near-black artwork margins when a stronger printed edge lies just outside the chosen line.
    - Leaves clear/glossy plastic rims, outer case edges, shadows and studio backdrops outside the crop.
    - Flat, full-bleed cover scans are kept as the full image (no hairline trimming).
@@ -66,6 +68,7 @@ Deploying is just copying these files to any static host (GitHub Pages, Netlify,
 | `app.js` | Multi-file intake, tab and queue state, lazy source cache, canvas rendering, corner dragging, ratio lock, per-tab saving |
 | `favicon.svg` | App icon |
 | `tests/detector.test.js` | Synthetic-image detector tests using `node:test` |
+| `tests/real-images.test.js` | Real-image regression tests with small palette PNG fixtures in `tests/fixtures/` |
 
 ## Tests
 
@@ -73,7 +76,7 @@ Deploying is just copying these files to any static host (GitHub Pages, Netlify,
 npm test        # or: node --test tests/
 ```
 
-The tests generate synthetic scenes in memory (flat artwork, white studio packshot with clear plastic rim, saturated label on a dark speckled backdrop, tight physical case with glossy frame, a large image that exercises internal resampling, a dark cover with near-black top/bottom artwork bands, and a pale-topped pastel cover), check the detected pixel rectangle, and cover option overrides and malformed input.
+The tests generate synthetic scenes in memory (flat artwork, white studio packshot with clear plastic rim, saturated label on a dark speckled backdrop, tight physical case with glossy frame, a large image that exercises internal resampling, a dark cover with near-black top/bottom artwork bands, a pale-topped pastel cover, and a monochrome manga-style cover with a red Switch corner), check the detected pixel rectangle, and cover option overrides and malformed input. `tests/real-images.test.js` adds real-image regression checks using small palette-quantised fixtures in `tests/fixtures/` for `s-l1200.jpg`, `81sbng5Lr+L.jpg`, `91HlvESOlOS.jpg`, the Wanderer cover and `Remothered-Broken-Porcelain`, including full-bleed covers and bottom artwork/logo preservation.
 
 ## Notes & limitations
 

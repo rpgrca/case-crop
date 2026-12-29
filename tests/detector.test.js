@@ -251,6 +251,49 @@ function largePackshot() {
   });
 }
 
+/* Monochrome manga-style cover with a red Switch corner, sitting inside a
+ * white/clear plastic case on a white backdrop. The dark neutral artwork edges
+ * must win over the outer plastic rim, helped by the red top-left anchor. */
+function monoCoverWithRedCorner() {
+  const w = 520, h = 800;
+  const art = { x0: 44, y0: 57, x1: 463, y1: 743 };
+  const shell = { x0: 37, y0: 47, x1: 481, y1: 759 };
+  const aw = art.x1 - art.x0, ah = art.y1 - art.y0;
+  const rnd = prng(123);
+  return makeImage(w, h, (x, y) => {
+    if (x >= art.x0 && x < art.x1 && y >= art.y0 && y < art.y1) {
+      const u = (x - art.x0) / aw, v = (y - art.y0) / ah;
+      if (u < 0.22 && v < 0.135) {
+        if (u > 0.075 && u < 0.125 && v > 0.034 && v < 0.093) return [250, 248, 246];
+        if (u > 0.142 && u < 0.182 && v > 0.034 && v < 0.093) return [250, 248, 246];
+        if (u > 0.075 && u < 0.182 && v > 0.098 && v < 0.118) return [250, 248, 246];
+        return [clampByte(190 + 8 * Math.sin(y * 0.2)), 3, clampByte(24 + 6 * Math.sin(x * 0.13))];
+      }
+      const wave = Math.sin(x * 0.19 + y * 0.07) + Math.sin(x * 0.045 - y * 0.13) +
+        Math.sin((x + y) * 0.31);
+      const face = Math.exp(-(Math.pow((u - 0.58) / 0.22, 2) + Math.pow((v - 0.56) / 0.25, 2)));
+      const ink = (wave + rnd() * 0.5) > -0.35 ? 1 : 0;
+      let l = ink ? 18 + rnd() * 18 : 232 + rnd() * 12;
+      l = l * (1 - face * 0.72) + 238 * face * 0.72;
+      if (u > 0.06 && u < 0.20 && v > 0.88 && v < 0.975) return [172, 166, 55];
+      if (u > 0.82 && u < 0.94 && v > 0.94 && v < 0.97) return [235, 235, 235];
+      return [clampByte(l + 4), clampByte(l), clampByte(l + 4)];
+    }
+    if (x >= shell.x0 && x < shell.x1 && y >= shell.y0 && y < shell.y1) {
+      const dx = Math.min(x - shell.x0, shell.x1 - 1 - x);
+      const dy = Math.min(y - shell.y0, shell.y1 - 1 - y);
+      const edge = Math.min(dx, dy);
+      let g = 224 + 8 * Math.sin((x - shell.x0) * 0.09) + (rnd() - 0.5) * 4;
+      if (edge < 3) g = 176;
+      else if (dx < 10 && (x - shell.x0) % 9 < 2) g = 246;
+      else if (dy < 8 && (y - shell.y0) % 11 < 2) g = 242;
+      else if (x > shell.x1 - 24 && (x - shell.x1) % 7 === 0) g = 198;
+      return [clampByte(g), clampByte(g + 1), clampByte(g + 2)];
+    }
+    return [255, 255, 255];
+  });
+}
+
 /* --------------------------------------------------------------------------
  * Tests
  * ------------------------------------------------------------------------ */
@@ -304,6 +347,14 @@ test('pale-topped cover: does not mistake a light artwork top for backdrop', () 
   const res = detectCover(img);
   assert.equal(res.isFull, false);
   assertBox(cropPx(res, img.width, img.height), { x0: 20, y0: 34, x1: 500, y1: 816 }, 18, 'pale cover');
+});
+
+test('monochrome cover: red Switch corner anchors crop inside clear plastic', () => {
+  const img = monoCoverWithRedCorner();
+  const res = detectCover(img);
+  assert.equal(res.isFull, false);
+  assertBox(cropPx(res, img.width, img.height), { x0: 44, y0: 57, x1: 463, y1: 743 }, 10, 'monochrome cover');
+  assert.ok(res.debug.anchor, 'red Switch corner was detected');
 });
 
 test('options can override the target aspect ratio and thresholds', () => {
