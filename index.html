@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CaseCrop — Switch cover cropper</title>
-  <meta name="description" content="Drop a Nintendo Switch game case photo and crop out just the printed cover art. Automatic detection, four corner handles, saved as name-cropped. Nothing leaves your browser.">
+  <meta name="description" content="Drop one or more Nintendo Switch game case photos and crop out just the printed cover art. Automatic detection, a tab per image, four corner handles, saved as name-cropped. Nothing leaves your browser.">
   <meta name="theme-color" content="#f2efe9">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -28,7 +28,7 @@
       </span>
       <button class="btn btn-quiet btn-sm" id="headerNewBtn" type="button" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        <span class="new-long">New image</span><span class="new-short">New</span>
+        <span class="new-long">Start over</span><span class="new-short">Start over</span>
       </button>
     </div>
   </header>
@@ -39,7 +39,7 @@
       <div class="landing-copy">
         <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>For Nintendo Switch cover art</p>
         <h1 id="landingTitle">Crop the case.<br><span class="hl">Keep the cover.</span></h1>
-        <p class="lede">Drop a photo or scan of a Switch game case. CaseCrop finds the printed artwork and leaves the clear plastic border, shadows and tabletop outside the crop.</p>
+        <p class="lede">Drop one or several photos or scans of Switch game cases. CaseCrop finds the printed artwork in each and leaves the clear plastic border, shadows and tabletop outside the crop.</p>
 
         <ul class="feature-list" aria-label="Features">
           <li>
@@ -47,23 +47,23 @@
             <span><strong>Border-aware auto crop</strong><small>Finds the artwork, not the plastic shell</small></span>
           </li>
           <li>
-            <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></span>
-            <span><strong>Four-corner fine tuning</strong><small>Drag a point, nudge with arrow keys, lock 5:8</small></span>
+            <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h16v5H4zM4 13h16v5H4z"/></svg></span>
+            <span><strong>A tab for every image</strong><small>Select or drop several covers; each keeps its own crop</small></span>
           </li>
           <li>
-            <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0l4-4m-4 4l-4-4M5 20h14"/></svg></span>
-            <span><strong>One-click save</strong><small>Downloads as <code>name-cropped.jpg</code></small></span>
+            <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><path d="M12 9v6m-3-3h6"/></svg></span>
+            <span><strong>Fine-tune &amp; save</strong><small>Four corner points, optional 5:8 lock, <code>name-cropped.jpg</code></small></span>
           </li>
         </ul>
 
         <p class="local-note">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.4-2.9 7.6-7 9.5-4.1-1.9-7-5.1-7-9.5V6l7-3z"/><path d="M9 12l2.2 2.2L15.2 10"/></svg>
-          Your image never leaves this tab. All cropping happens in your browser.
+          Your images never leave this tab. All cropping happens in your browser.
         </p>
       </div>
 
       <div class="drop-wrap">
-        <div class="drop-card" id="dropZone" role="button" tabindex="0" aria-label="Drop a cover photo here, or press Enter to browse files">
+        <div class="drop-card" id="dropZone" role="button" tabindex="0" aria-label="Drop cover photos here, or press Enter to browse files">
           <div class="drop-top">
             <span class="format-pills" aria-hidden="true"><span>PNG</span><span>JPG</span><span>WEBP</span></span>
             <span class="drop-arrow" aria-hidden="true">
@@ -134,17 +134,31 @@
           </div>
 
           <div class="drop-copy">
-            <h2>Drop your cover photo here</h2>
+            <h2>Drop your cover photos here</h2>
             <p class="drop-or">or <span class="fake-link">browse your files</span></p>
-            <p class="drop-meta">PNG, JPG or WebP · you can also paste with <kbd>Ctrl</kbd><kbd>V</kbd></p>
+            <p class="drop-meta">PNG, JPG or WebP · one or several at once · paste with <kbd>Ctrl</kbd><kbd>V</kbd></p>
           </div>
         </div>
-        <p class="drop-tip"><span aria-hidden="true">↳</span> Works with box-art scans, retailer packshots and flat-lay case photos.</p>
+        <p class="drop-tip"><span aria-hidden="true">↳</span> Scans, retailer packshots and flat-lay case photos. Each image gets its own tab and crop.</p>
       </div>
     </section>
 
     <!-- ───────────────────────────── Editor state ──────────────────────────── -->
     <section class="editor" id="editorView" aria-label="Cover cropper" hidden>
+      <div class="tabs-bar">
+        <div class="tab-list" id="tabList" role="tablist" aria-label="Open images"></div>
+        <div class="tabs-side">
+          <span class="queue-status" id="queueStatus" role="status" aria-live="polite" hidden>
+            <span class="spinner spinner-dark" aria-hidden="true"></span>
+            <span id="queueText">Analyzing…</span>
+          </span>
+          <button type="button" class="tab-add" id="addImagesBtn" title="Add more images">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span class="add-long">Add images</span><span class="add-short">Add</span>
+          </button>
+        </div>
+      </div>
+
       <div class="workspace-card">
         <div class="workspace-bar">
           <div class="file-chip">
@@ -169,6 +183,10 @@
             </div>
           </div>
           <div class="crop-badge" id="cropBadge" aria-hidden="true">0 × 0 px</div>
+          <div class="stage-loading" id="stageLoading" role="status" aria-live="polite" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="stageLoadingText">Finding the cover…</span>
+          </div>
         </div>
         <div class="stage-foot" id="stageHint">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
@@ -223,7 +241,7 @@
           <p class="save-as">Downloads as <code id="outName">cover-cropped.jpg</code></p>
           <button type="button" class="btn btn-secondary btn-block" id="chooseAnotherBtn">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/><path d="M12 11v5m0 0l-2-2m2 2l2-2"/></svg>
-            Choose another image
+            Add images
           </button>
         </section>
 
@@ -241,17 +259,13 @@
       <span class="drop-overlay-icon">
         <svg viewBox="0 0 24 24"><path d="M12 4v11m0 0l4.5-4.5M12 15l-4.5-4.5M5 20h14"/></svg>
       </span>
-      <strong>Drop to crop it</strong>
-      <span>PNG, JPG or WebP</span>
+      <strong>Drop to crop</strong>
+      <span>PNG, JPG or WebP · one or several files</span>
     </div>
   </div>
 
-  <div class="loading-overlay" id="loadingOverlay" hidden>
-    <div class="loading-pill"><span class="spinner" aria-hidden="true"></span><span id="loadingText">Reading image…</span></div>
-  </div>
-
   <div class="toast-region" id="toastRegion" role="status" aria-live="polite"></div>
-  <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
+  <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" multiple hidden>
 
   <script src="detector.js"></script>
   <script src="app.js"></script>
