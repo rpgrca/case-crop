@@ -1,0 +1,804 @@
+/*
+ * CoverDetector — finds the printed cover rectangle inside a photo of a
+ * physical Nintendo Switch game case, leaving the clear plastic border,
+ * shadows and backdrop outside the crop.
+ *
+ * Strategy
+ *   1. Rate every pixel for "artwork-ness" (chroma, local detail, edges).
+ *   2. Candidate edges come from a coarse grid plus edge/content-step peaks.
+ *   3. Extra seed: union bounding box of large blobs in a saturation mask
+ *      (great for colourful covers on black, speckled or neutral backdrops).
+ *   4. Score rectangles by mean artwork saturation, boundary evidence, a 5:8
+ *      aspect prior and area, then refine each side to working-pixel accuracy.
+ *
+ * Pure, dependency-free JavaScript. Works in the browser
+ * (window.CoverDetector) and in Node (require('./detector.js')) for tests.
+ */
+(function (root, factory) {
+  'use strict';
+  var api = factory();
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.CoverDetector = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  var DEFAULTS = {
+    maxDim: 840,         // longest side of the internal working copy
+    targetRatio: 0.625,  // 5:8, standard digital Switch cover art
+    fullPrior: 0.04,     // small bonus for "no crop needed"
+    evidenceWeight: 0.25,
+    cutPenalty: 0.6,
+    areaWeight: 0.15,
+    aspectWeight: 0.2,
+    aspectSigma: 0.2,
+    minSideFraction: 0.2,
+    tinyTrim: 0.012,     // insets smaller than this on every side -> no crop
+    edgeSnap: 0.028      // bleed-to-edge snap tolerance
+  };
+
+  function clamp(value, min, max) {
+    return value < min ? min : value > max ? max : value;
+  }
+
+  function clamp01(value) {
+    return value < 0 ? 0 : value > 1 ? 1 : value;
+  }
+
+  function round4(v) {
+    return Math.round(v * 10000) / 10000;
+  }
+
+  /* Box blur with replicated edges. Separable and O(N). */
+  function boxBlur(src, w, h, radius) {
+    var n = w * h;
+    var tmp = new Float32Array(n);
+    var dst = new Float32Array(n);
+    var span = radius * 2 + 1;
+    var x, y, sum, i;
+
+    for (y = 0; y < h; y++) {
+      var row = y * w;
+      sum = 0;
+      for (i = -radius; i <= radius; i++) sum += src[row + clamp(i, 0, w - 1)];
+      for (x = 0; x < w; x++) {
+        tmp[row + x] = sum / span;
+        sum += src[row + clamp(x + radius + 1, 0, w - 1)] -
+               src[row + clamp(x - radius, 0, w - 1)];
+      }
+    }
+
+    for (x = 0; x < w; x++) {
+      sum = 0;
+      for (i = -radius; i <= radius; i++) sum += tmp[clamp(i, 0, h - 1) * w + x];
+      for (y = 0; y < h; y++) {
+        dst[y * w + x] = sum / span;
+        sum += tmp[clamp(y + radius + 1, 0, h - 1) * w + x] -
+               tmp[clamp(y - radius, 0, h - 1) * w + x];
+      }
+    }
+    return dst;
+  }
+
+  /* Summed-area table with a zero border: (w+1) * (h+1). */
+  function buildIntegral(map, w, h) {
+    var stride = w + 1;
+    var integral = new Float64Array(stride * (h + 1));
+    for (var y = 0; y < h; y++) {
+      var rowSum = 0;
+      var srcRow = y * w;
+      var prevRow = y * stride;
+      var nextRow = (y + 1) * stride;
+      for (var x = 0; x < w; x++) {
+        rowSum += map[srcRow + x];
+        integral[nextRow + x + 1] = integral[prevRow + x + 1] + rowSum;
+      }
+    }
+    return integral;
+  }
+
+  function rectSum(integral, stride, x0, y0, x1, y1) {
+    return integral[y1 * stride + x1] -
+           integral[y0 * stride + x1] -
+           integral[y1 * stride + x0] +
+           integral[y0 * stride + x0];
+  }
+
+  function rectMean(integral, stride, x0, y0, x1, y1) {
+    var area = (x1 - x0) * (y1 - y0);
+    if (area <= 0) return 0;
+    return rectSum(integral, stride, x0, y0, x1, y1) / area;
+  }
+
+  /* Bilinear resample of RGBA data. The app pre-scales to a small working
+   * copy, so this is only used when the detector is called with a big image. */
+  function resample(image, targetW, targetH) {
+    var sw = image.width, sh = image.height, sd = image.data;
+    var out = new Uint8ClampedArray(targetW * targetH * 4);
+    var scaleX = sw / targetW, scaleY = sh / targetH;
+    for (var y = 0; y < targetH; y++) {
+      var fy = (y + 0.5) * scaleY - 0.5;
+      var y0 = clamp(Math.floor(fy), 0, sh - 1);
+      var y1 = clamp(y0 + 1, 0, sh - 1);
+      var wy = clamp(fy - y0, 0, 1);
+      for (var x = 0; x < targetW; x++) {
+        var fx = (x + 0.5) * scaleX - 0.5;
+        var x0 = clamp(Math.floor(fx), 0, sw - 1);
+        var x1 = clamp(x0 + 1, 0, sw - 1);
+        var wx = clamp(fx - x0, 0, 1);
+        var di = (y * targetW + x) * 4;
+        var i00 = (y0 * sw + x0) * 4, i10 = (y0 * sw + x1) * 4;
+        var i01 = (y1 * sw + x0) * 4, i11 = (y1 * sw + x1) * 4;
+        for (var c = 0; c < 4; c++) {
+          var top = sd[i00 + c] + (sd[i10 + c] - sd[i00 + c]) * wx;
+          var bottom = sd[i01 + c] + (sd[i11 + c] - sd[i01 + c]) * wx;
+          out[di + c] = Math.round(top + (bottom - top) * wy);
+        }
+      }
+    }
+    return { data: out, width: targetW, height: targetH };
+  }
+
+  function normalizeInput(input, maxDim) {
+    if (!input || !input.data || !input.width || !input.height) {
+      throw new Error('detectCover expects an ImageData-like object.');
+    }
+    var w = input.width | 0, h = input.height | 0;
+    if (input.data.length < w * h * 4) {
+      throw new Error('Image data is smaller than width * height * 4.');
+    }
+    var longest = Math.max(w, h);
+    if (longest > maxDim) {
+      var scale = maxDim / longest;
+      var tw = Math.max(16, Math.round(w * scale));
+      var th = Math.max(16, Math.round(h * scale));
+      return resample(input, tw, th);
+    }
+    return { data: input.data, width: w, height: h };
+  }
+
+  function smoothProfile(profile, length) {
+    var out = new Float32Array(length);
+    for (var i = 0; i < length; i++) {
+      var a = profile[Math.max(0, i - 1)];
+      var b = profile[i];
+      var c = profile[Math.min(length - 1, i + 1)];
+      out[i] = (a + 2 * b + c) * 0.25;
+    }
+    return out;
+  }
+
+  /* Local maxima inside [lo, hi], strongest first, with non-max suppression. */
+  function pickPeaks(profile, length, lo, hi, maxCount, nmsRadius, minValue) {
+    var peaks = [];
+    lo = Math.max(1, Math.round(lo));
+    hi = Math.min(length - 1, Math.round(hi));
+    for (var i = lo; i <= hi; i++) {
+      var value = profile[i];
+      if (value < minValue) continue;
+      if (value >= profile[i - 1] && value >= profile[i + 1] &&
+          (value > profile[i - 1] || value >= profile[i + 1])) {
+        peaks.push({ pos: i, value: value });
+      }
+    }
+    peaks.sort(function (a, b) { return b.value - a.value; });
+    var accepted = [];
+    for (var p = 0; p < peaks.length && accepted.length < maxCount; p++) {
+      var candidate = peaks[p];
+      var tooClose = false;
+      for (var a = 0; a < accepted.length; a++) {
+        if (Math.abs(accepted[a].pos - candidate.pos) < nmsRadius) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) accepted.push(candidate);
+    }
+    return accepted;
+  }
+
+  /* Positions where the averaged content level rises (low side) or falls
+   * (high side), i.e. roughly where artwork gives way to plastic/backdrop. */
+  function pickContentSteps(profile, axisLen, side, win, maxCount) {
+    var prefix = new Float64Array(axisLen + 1);
+    for (var i = 0; i < axisLen; i++) prefix[i + 1] = prefix[i] + profile[i];
+    var results = [];
+    var zoneLo = side === 'low' ? 1 : Math.floor(axisLen * 0.58);
+    var zoneHi = side === 'low' ? Math.floor(axisLen * 0.42) : axisLen - 1;
+    var lo = Math.max(win + 1, zoneLo);
+    var hi = Math.min(axisLen - win - 1, zoneHi);
+    for (var k = lo; k <= hi; k++) {
+      var before = (prefix[k] - prefix[k - win]) / win;
+      var after = (prefix[k + win] - prefix[k]) / win;
+      var jump = after - before;
+      if (side === 'low' ? jump < 0.05 : jump > -0.05) continue;
+      if (Math.max(after, before) < 0.28) continue;
+      results.push({ pos: k, jump: Math.abs(jump) });
+    }
+    results.sort(function (a, b) { return b.jump - a.jump; });
+    var accepted = [];
+    var radius = Math.max(4, win * 2);
+    for (var r = 0; r < results.length && accepted.length < maxCount; r++) {
+      var ok = true;
+      for (var a = 0; a < accepted.length; a++) {
+        if (Math.abs(accepted[a].pos - results[r].pos) < radius) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) accepted.push(results[r]);
+    }
+    return accepted;
+  }
+
+  function uniqueSorted(values) {
+    values.sort(function (a, b) { return a - b; });
+    var out = [];
+    for (var i = 0; i < values.length; i++) {
+      if (i === 0 || values[i] !== values[i - 1]) out.push(values[i]);
+    }
+    return out;
+  }
+
+  /* Uniform 2% grid over the plausible border zone. The search is later
+   * refined to single working pixels, so the grid only has to land in the
+   * right basin. */
+  function buildCoarsePositions(axisLen, side) {
+    var low = side === 'low';
+    var border = low ? 0 : axisLen;
+    var gridStep = Math.max(4, Math.round(0.02 * axisLen));
+    var positions = [border];
+    var p;
+    if (low) {
+      for (p = gridStep; p <= Math.floor(0.42 * axisLen); p += gridStep) positions.push(p);
+    } else {
+      for (p = axisLen - gridStep; p >= Math.ceil(0.58 * axisLen); p -= gridStep) positions.push(p);
+    }
+    return { positions: positions, gridStep: gridStep };
+  }
+
+  function addEvidencePositions(base, edgeProfile, contentProfile, axisLen, side) {
+    var low = side === 'low';
+    var lo = low ? 1 : Math.ceil(axisLen * 0.58);
+    var hi = low ? Math.floor(axisLen * 0.42) : axisLen - 1;
+    var nms = Math.max(2, Math.round(0.006 * axisLen));
+    var smoothed = smoothProfile(edgeProfile, axisLen + 1);
+    var peaks = pickPeaks(smoothed, axisLen + 1, lo, hi, 8, nms, 0.006);
+    var win = Math.max(2, Math.round(0.012 * axisLen));
+    var steps = pickContentSteps(contentProfile, axisLen, side, win, 4);
+    var extra = [];
+    for (var s = 0; s < steps.length; s++) extra.push(steps[s].pos);
+    for (var e = 0; e < peaks.length; e++) extra.push(peaks[e].pos);
+    return uniqueSorted(base.concat(extra));
+  }
+
+  /**
+   * Detect the printed cover rectangle.
+   *
+   * @param {{data: ArrayLike<number>, width: number, height: number}} imageData
+   * @param {object} [options] Optional overrides of DEFAULTS (used by tests).
+   * @returns {{
+   *   crop: {x: number, y: number, width: number, height: number},
+   *   trimmed: {left: number, top: number, right: number, bottom: number},
+   *   isFull: boolean,
+   *   score: number,
+   *   fullScore: number,
+   *   work: {width: number, height: number},
+   *   debug: object
+   * }}
+   *   crop and trimmed are fractions (0..1) of the image width/height.
+   */
+  function detectCover(imageData, options) {
+    var opts = {};
+    for (var key in DEFAULTS) opts[key] = DEFAULTS[key];
+    if (options) {
+      for (var k in options) {
+        if (Object.prototype.hasOwnProperty.call(options, k) && options[k] != null) {
+          opts[k] = options[k];
+        }
+      }
+    }
+
+    var img = normalizeInput(imageData, opts.maxDim);
+    var data = img.data, w = img.width, h = img.height;
+    var N = w * h, i, x, y;
+
+    /* ---------- 1. Colour features -------------------------------------- */
+    var R = new Float32Array(N), G = new Float32Array(N), B = new Float32Array(N);
+    var sat = new Float32Array(N), luma = new Float32Array(N);
+
+    for (i = 0; i < N; i++) {
+      var o = i * 4;
+      var alpha = data[o + 3] / 255;
+      var r = data[o] * alpha + 255 * (1 - alpha); // transparency reads as white
+      var g = data[o + 1] * alpha + 255 * (1 - alpha);
+      var b = data[o + 2] * alpha + 255 * (1 - alpha);
+      R[i] = r; G[i] = g; B[i] = b;
+      var mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      var mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      // Normalise chroma with a floor so JPEG noise in near-black areas does
+      // not look like vivid artwork.
+      sat[i] = mx > 0 ? (mx - mn) / Math.max(mx, 72) : 0;
+      luma[i] = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    }
+
+    var luma2 = new Float32Array(N);
+    for (i = 0; i < N; i++) luma2[i] = luma[i] * luma[i];
+
+    var meanY = boxBlur(luma, w, h, 2);
+    var meanY2 = boxBlur(luma2, w, h, 2);
+    var localStd = new Float32Array(N);
+    for (i = 0; i < N; i++) {
+      localStd[i] = Math.sqrt(Math.max(0, meanY2[i] - meanY[i] * meanY[i]));
+    }
+
+    var gradX = new Float32Array(N), gradY = new Float32Array(N);
+    for (y = 0; y < h; y++) {
+      var row = y * w;
+      var yu = y > 0 ? y - 1 : 0, yd = y < h - 1 ? y + 1 : h - 1;
+      for (x = 0; x < w; x++) {
+        var xl = x > 0 ? x - 1 : 0, xr = x < w - 1 ? x + 1 : w - 1;
+        gradX[row + x] = (luma[row + xr] - luma[row + xl]) * 0.5;
+        gradY[row + x] = (luma[yd * w + x] - luma[yu * w + x]) * 0.5;
+      }
+    }
+    var gradMag = new Float32Array(N);
+    for (i = 0; i < N; i++) {
+      gradMag[i] = Math.sqrt(gradX[i] * gradX[i] + gradY[i] * gradY[i]);
+    }
+    var meanGrad = boxBlur(gradMag, w, h, 1);
+    var meanSat = boxBlur(sat, w, h, 2);
+
+    // Content = colourful and/or detailed: used to locate boundaries.
+    var content = new Float32Array(N);
+    // Art score = mainly chroma: used to compare whole rectangles. Clear
+    // plastic and neutral backdrops score low even when they have highlights.
+    var artMap = new Float32Array(N);
+    for (i = 0; i < N; i++) {
+      var cSat = clamp01(meanSat[i] / 0.24);
+      var cTex = clamp01(localStd[i] / 0.085);
+      var cGrad = clamp01(meanGrad[i] / 0.06);
+      content[i] = clamp01(0.60 * cSat + 0.22 * cTex + 0.18 * cGrad);
+      artMap[i] = clamp01((meanSat[i] - 0.065) / 0.27);
+    }
+
+    var stride = w + 1;
+    var cInt = buildIntegral(content, w, h);
+    var artInt = buildIntegral(artMap, w, h);
+    var satInt = buildIntegral(meanSat, w, h);
+    var rInt = buildIntegral(R, w, h);
+    var gInt = buildIntegral(G, w, h);
+    var bInt = buildIntegral(B, w, h);
+    var totalArt = artInt[h * stride + w];
+
+    var bandTop = Math.round(h * 0.12), bandBottom = Math.round(h * 0.88);
+    var bandLeft = Math.round(w * 0.12), bandRight = Math.round(w * 0.88);
+    var bandH = Math.max(1, bandBottom - bandTop);
+    var bandW = Math.max(1, bandRight - bandLeft);
+
+    /* ---------- 2. Colour edges between adjacent pixels ------------------- */
+    // edgeX[k, y]: boundary between columns k-1 and k; edgeY[k, x]: rows k-1/k.
+    var edgeX = new Float32Array((w + 1) * h);
+    for (x = 1; x < w; x++) {
+      var baseX = x * h;
+      for (y = 0; y < h; y++) {
+        var li = y * w + x - 1, ri = li + 1;
+        edgeX[baseX + y] = (Math.abs(R[ri] - R[li]) + Math.abs(G[ri] - G[li]) +
+                            Math.abs(B[ri] - B[li])) / 765;
+      }
+    }
+    var edgeY = new Float32Array((h + 1) * w);
+    for (y = 1; y < h; y++) {
+      var baseY = y * w;
+      for (x = 0; x < w; x++) {
+        var ui = (y - 1) * w + x, di = ui + w;
+        edgeY[baseY + x] = (Math.abs(R[di] - R[ui]) + Math.abs(G[di] - G[ui]) +
+                            Math.abs(B[di] - B[ui])) / 765;
+      }
+    }
+
+    // Prefix sums along every boundary line -> O(1) edge support for any span.
+    var edgeXPref = new Float32Array((w + 1) * (h + 1));
+    for (x = 1; x < w; x++) {
+      var runX = 0, srcX = x * h, dstX = x * (h + 1);
+      for (y = 0; y < h; y++) {
+        runX += edgeX[srcX + y];
+        edgeXPref[dstX + y + 1] = runX;
+      }
+    }
+    var edgeYPref = new Float32Array((h + 1) * (w + 1));
+    for (y = 1; y < h; y++) {
+      var runY = 0, srcY = y * w, dstY = y * (w + 1);
+      for (x = 0; x < w; x++) {
+        runY += edgeY[srcY + x];
+        edgeYPref[dstY + x + 1] = runY;
+      }
+    }
+
+    var edgeProfileX = new Float32Array(w + 1);
+    for (x = 1; x < w; x++) {
+      var pxb = x * (h + 1);
+      edgeProfileX[x] = (edgeXPref[pxb + bandBottom] - edgeXPref[pxb + bandTop]) / bandH;
+    }
+    var edgeProfileY = new Float32Array(h + 1);
+    for (y = 1; y < h; y++) {
+      var pyb = y * (w + 1);
+      edgeProfileY[y] = (edgeYPref[pyb + bandRight] - edgeYPref[pyb + bandLeft]) / bandW;
+    }
+
+    /* ---------- 3. Averaged content profiles ------------------------------ */
+    var colContent = new Float32Array(w), rowContent = new Float32Array(h);
+    for (x = 0; x < w; x++) {
+      var cs = 0;
+      for (y = bandTop; y < bandBottom; y++) cs += content[y * w + x];
+      colContent[x] = cs / bandH;
+    }
+    for (y = 0; y < h; y++) {
+      var rs = 0, rBase = y * w;
+      for (x = bandLeft; x < bandRight; x++) rs += content[rBase + x];
+      rowContent[y] = rs / bandW;
+    }
+
+    /* ---------- 4. Boundary evidence for every position ------------------- */
+    // For each possible line position, compare a thin band just inside with a
+    // thin band just outside: artwork should start inside, while the outside
+    // should be plastic / backdrop. Chroma inside the band gates the evidence
+    // so glossy outer-case rims do not win over the real printed edge.
+    function buildSide(which) {
+      var horiz = which === 'left' || which === 'right';
+      var isLow = which === 'left' || which === 'top';
+      var axisLen = horiz ? w : h;
+      var b0 = horiz ? bandTop : bandLeft;
+      var b1 = horiz ? bandBottom : bandRight;
+      var bl = Math.max(1, b1 - b0);
+      var t = Math.max(2, Math.round(0.03 * axisLen));
+      var inBand = Math.max(2, Math.round(0.012 * axisLen));
+      var inGap = Math.max(1, Math.round(0.004 * axisLen));
+      var evidence = new Float32Array(axisLen + 1);
+
+      function bandColorContrast(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1) {
+        if (ax1 <= ax0 || ay1 <= ay0 || bx1 <= bx0 || by1 <= by0) return 0;
+        var r1 = rectMean(rInt, stride, ax0, ay0, ax1, ay1);
+        var g1 = rectMean(gInt, stride, ax0, ay0, ax1, ay1);
+        var b1v = rectMean(bInt, stride, ax0, ay0, ax1, ay1);
+        var r2 = rectMean(rInt, stride, bx0, by0, bx1, by1);
+        var g2 = rectMean(gInt, stride, bx0, by0, bx1, by1);
+        var b2v = rectMean(bInt, stride, bx0, by0, bx1, by1);
+        return (Math.abs(r1 - r2) + Math.abs(g1 - g2) + Math.abs(b1v - b2v)) / 765;
+      }
+
+      for (var pos = 1; pos < axisLen; pos++) {
+        var inA = isLow ? pos + inGap : pos - inGap - inBand;
+        var inB = isLow ? pos + inGap + inBand : pos - inGap;
+        inA = clamp(inA, 0, axisLen);
+        inB = clamp(inB, 0, axisLen);
+        if (inB <= inA) {
+          if (isLow) { inA = pos; inB = Math.min(axisLen, pos + inBand); }
+          else { inA = Math.max(0, pos - inBand); inB = pos; }
+        }
+        var outA = isLow ? pos - inGap - inBand : pos + inGap;
+        var outB = isLow ? pos - inGap : pos + inGap + inBand;
+        outA = clamp(outA, 0, axisLen);
+        outB = clamp(outB, 0, axisLen);
+        if (outB <= outA) {
+          if (isLow) { outA = Math.max(0, pos - inBand); outB = pos; }
+          else { outA = pos; outB = Math.min(axisLen, pos + inBand); }
+        }
+
+        var innerC, outerC, edgeMean, insideC, iSat, colorDiff;
+        if (horiz) {
+          if (isLow) {
+            innerC = rectMean(cInt, stride, pos, b0, Math.min(axisLen, pos + t), b1);
+            outerC = rectMean(cInt, stride, Math.max(0, pos - t), b0, pos, b1);
+          } else {
+            innerC = rectMean(cInt, stride, Math.max(0, pos - t), b0, pos, b1);
+            outerC = rectMean(cInt, stride, pos, b0, Math.min(axisLen, pos + t), b1);
+          }
+          var xb = pos * (h + 1);
+          edgeMean = (edgeXPref[xb + b1] - edgeXPref[xb + b0]) / bl;
+          insideC = rectMean(cInt, stride, inA, b0, inB, b1);
+          iSat = rectMean(satInt, stride, inA, b0, inB, b1);
+          colorDiff = bandColorContrast(inA, b0, inB, b1, outA, b0, outB, b1);
+        } else {
+          if (isLow) {
+            innerC = rectMean(cInt, stride, b0, pos, b1, Math.min(axisLen, pos + t));
+            outerC = rectMean(cInt, stride, b0, Math.max(0, pos - t), b1, pos);
+          } else {
+            innerC = rectMean(cInt, stride, b0, Math.max(0, pos - t), b1, pos);
+            outerC = rectMean(cInt, stride, b0, pos, b1, Math.min(axisLen, pos + t));
+          }
+          var yb = pos * (w + 1);
+          edgeMean = (edgeYPref[yb + b1] - edgeYPref[yb + b0]) / bl;
+          insideC = rectMean(cInt, stride, b0, inA, b1, inB);
+          iSat = rectMean(satInt, stride, b0, inA, b1, inB);
+          colorDiff = bandColorContrast(b0, inA, b1, inB, b0, outA, b1, outB);
+        }
+
+        var diff = clamp01(((innerC - outerC) - 0.055) / 0.2);
+        var en = clamp01((edgeMean - 0.012) / 0.11);
+        var cn = clamp01((colorDiff - 0.02) / 0.13);
+        var contentEvidence = diff * (0.55 + 0.45 * Math.max(cn, en));
+        var edgeEvidence = 0.52 * (0.35 * en + 0.65 * cn);
+        var contentGate = clamp01((insideC - 0.42) / 0.32);
+        var satGate = clamp01((iSat - 0.17) / 0.11);
+        var artGate = 0.35 * contentGate + 0.65 * satGate;
+        evidence[pos] = Math.max(contentEvidence, edgeEvidence) * artGate;
+      }
+      return evidence;
+    }
+
+    var sideEvidence = {
+      left: buildSide('left'),
+      right: buildSide('right'),
+      top: buildSide('top'),
+      bottom: buildSide('bottom')
+    };
+
+    function boundarySupport(which, pos, from, to) {
+      if (to <= from) return 0;
+      if (which === 'left' || which === 'right') {
+        var xb = pos * (h + 1);
+        return clamp01(((edgeXPref[xb + to] - edgeXPref[xb + from]) / (to - from) - 0.012) / 0.1);
+      }
+      var yb = pos * (w + 1);
+      return clamp01(((edgeYPref[yb + to] - edgeYPref[yb + from]) / (to - from) - 0.012) / 0.1);
+    }
+
+    /* ---------- 5. Rectangle scoring -------------------------------------- */
+    var fullMean = totalArt / N;
+    var fullScore = fullMean + opts.areaWeight + opts.fullPrior;
+
+    function scoreRect(x0, y0, x1, y1) {
+      var rw = x1 - x0, rh = y1 - y0;
+      if (rw <= 0 || rh <= 0) return null;
+
+      var lInset = x0 > 0, rInset = x1 < w, tInset = y0 > 0, bInset = y1 < h;
+      if (!lInset && !rInset && !tInset && !bInset) {
+        return {
+          score: fullScore, x0: 0, x1: w, y0: 0, y1: h, isFull: true,
+          innerC: fullMean, outsideC: 0, ev: 0, ratio: w / h
+        };
+      }
+      if (rw < w * opts.minSideFraction || rh < h * opts.minSideFraction) return null;
+
+      var ratio = rw / rh;
+      var aspectFit = Math.exp(-Math.pow((ratio - opts.targetRatio) / opts.aspectSigma, 2));
+      var rectArea = rw * rh;
+      var outsideArea = N - rectArea;
+      var outsideFrac = outsideArea / N;
+      var insideArt = rectSum(artInt, stride, x0, y0, x1, y1);
+      var outsideC = outsideArea > 0 ? Math.max(0, totalArt - insideArt) / outsideArea : 0;
+
+      // Mean art score over almost the whole crop. Keeping the inset tiny is
+      // what makes a crop that still contains a strip of plastic or backdrop
+      // score lower than the tight artwork rectangle.
+      var mx = Math.min(2, Math.max(1, Math.round(rw * 0.012)));
+      var my = Math.min(2, Math.max(1, Math.round(rh * 0.012)));
+      var innerC = rectMean(artInt, stride,
+        x0 + Math.min(mx, rw >> 2), y0 + Math.min(my, rh >> 2),
+        x1 - Math.min(mx, rw >> 2), y1 - Math.min(my, rh >> 2));
+
+      var sumEv = 0, sumSup = 0, count = 0, weak = 0, val;
+      if (lInset) {
+        val = sideEvidence.left[x0]; sumEv += val; count++; if (val < 0.3) weak++;
+        sumSup += boundarySupport('left', x0, y0, y1);
+      }
+      if (rInset) {
+        val = sideEvidence.right[x1]; sumEv += val; count++; if (val < 0.3) weak++;
+        sumSup += boundarySupport('right', x1, y0, y1);
+      }
+      if (tInset) {
+        val = sideEvidence.top[y0]; sumEv += val; count++; if (val < 0.3) weak++;
+        sumSup += boundarySupport('top', y0, x0, x1);
+      }
+      if (bInset) {
+        val = sideEvidence.bottom[y1]; sumEv += val; count++; if (val < 0.3) weak++;
+        sumSup += boundarySupport('bottom', y1, x0, x1);
+      }
+
+      // Evidence is summed over four slots, so leaving one side uncropped
+      // cannot inflate the average of the sides that were cropped.
+      var avgEv = sumEv / 4;
+      var supportAvg = count ? sumSup / count : 0;
+      var ev = 0.8 * avgEv + 0.2 * supportAvg;
+
+      var score = innerC +
+                  opts.evidenceWeight * ev +
+                  opts.aspectWeight * aspectFit +
+                  opts.areaWeight * (rectArea / N) -
+                  opts.cutPenalty * outsideC * outsideFrac -
+                  0.012 * weak;
+
+      return {
+        score: score, x0: x0, x1: x1, y0: y0, y1: y1, isFull: false,
+        innerC: innerC, outsideC: outsideC, ev: ev, ratio: ratio
+      };
+    }
+
+    /* ---------- 6. Candidate positions ------------------------------------ */
+    var baseL = buildCoarsePositions(w, 'low');
+    var baseR = buildCoarsePositions(w, 'high');
+    var baseT = buildCoarsePositions(h, 'low');
+    var baseB = buildCoarsePositions(h, 'high');
+
+    var posL = addEvidencePositions(baseL.positions, edgeProfileX, colContent, w, 'low');
+    var posR = addEvidencePositions(baseR.positions, edgeProfileX, colContent, w, 'high');
+    var posT = addEvidencePositions(baseT.positions, edgeProfileY, rowContent, h, 'low');
+    var posB = addEvidencePositions(baseB.positions, edgeProfileY, rowContent, h, 'high');
+
+    /* ---------- 7. Saturation-blob seed ----------------------------------- */
+    // Large saturated blobs usually belong to the cover art. Their union
+    // bounding box is a great extra seed for covers on dark/speckled/neutral
+    // backdrops where edge profiles alone are noisy.
+    var satSeed = (function () {
+      var threshold = 0.26;
+      var visited = new Uint8Array(N);
+      var stack = new Int32Array(N);
+      var minArea = Math.max(16, Math.floor(N * 0.025));
+      var uL = N, uR = 0, uT = N, uB = 0, kept = 0;
+      for (var start = 0; start < N; start++) {
+        if (visited[start] || meanSat[start] <= threshold) continue;
+        var sp = 0;
+        stack[sp++] = start;
+        visited[start] = 1;
+        var area = 0, l = N, r = 0, t = N, bt = 0;
+        while (sp > 0) {
+          var idx = stack[--sp];
+          var px = idx % w, py = (idx / w) | 0;
+          area++;
+          if (px < l) l = px;
+          if (px > r) r = px;
+          if (py < t) t = py;
+          if (py > bt) bt = py;
+          var nb;
+          if (px > 0) { nb = idx - 1; if (!visited[nb] && meanSat[nb] > threshold) { visited[nb] = 1; stack[sp++] = nb; } }
+          if (px < w - 1) { nb = idx + 1; if (!visited[nb] && meanSat[nb] > threshold) { visited[nb] = 1; stack[sp++] = nb; } }
+          if (py > 0) { nb = idx - w; if (!visited[nb] && meanSat[nb] > threshold) { visited[nb] = 1; stack[sp++] = nb; } }
+          if (py < h - 1) { nb = idx + w; if (!visited[nb] && meanSat[nb] > threshold) { visited[nb] = 1; stack[sp++] = nb; } }
+        }
+        if (area >= minArea) {
+          kept++;
+          if (l < uL) uL = l;
+          if (r > uR) uR = r;
+          if (t < uT) uT = t;
+          if (bt > uB) uB = bt;
+        }
+      }
+      if (!kept || uR <= uL || uB <= uT) return null;
+      return { x0: uL, y0: uT, x1: uR + 1, y1: uB + 1 };
+    })();
+
+    /* ---------- 8. Coarse-to-fine search ---------------------------------- */
+    var best = null;
+    var evaluated = 0;
+    for (var il = 0; il < posL.length; il++) {
+      var cx0 = posL[il];
+      for (var ir = 0; ir < posR.length; ir++) {
+        var cx1 = posR[ir];
+        var cw = cx1 - cx0;
+        if (cw < Math.max(8, w * opts.minSideFraction)) continue;
+        for (var it = 0; it < posT.length; it++) {
+          var cy0 = posT[it];
+          for (var ib = 0; ib < posB.length; ib++) {
+            var cy1 = posB[ib];
+            var ch = cy1 - cy0;
+            if (ch < Math.max(8, h * opts.minSideFraction)) continue;
+            var cIsFull = cx0 === 0 && cx1 === w && cy0 === 0 && cy1 === h;
+            if (!cIsFull) {
+              var cRatio = cw / ch;
+              if (cRatio < 0.42 || cRatio > 1.08) continue;
+            }
+            var cand = scoreRect(cx0, cy0, cx1, cy1);
+            if (!cand) continue;
+            evaluated++;
+            if (!best || cand.score > best.score) best = cand;
+          }
+        }
+      }
+    }
+
+    var usedSeed = 'grid';
+    var satScore = null;
+    if (satSeed) {
+      var sRatio = (satSeed.x1 - satSeed.x0) / (satSeed.y1 - satSeed.y0);
+      var sArea = (satSeed.x1 - satSeed.x0) * (satSeed.y1 - satSeed.y0) / N;
+      if (sRatio >= 0.48 && sRatio <= 0.82 && sArea >= 0.2) {
+        var satCand = scoreRect(satSeed.x0, satSeed.y0, satSeed.x1, satSeed.y1);
+        if (satCand) {
+          satScore = round4(satCand.score);
+          if (satCand.score > best.score) {
+            best = satCand;
+            usedSeed = 'saturation';
+          }
+        }
+      }
+    }
+
+    // Coordinate descent: scan each side at working-pixel resolution around
+    // the coarse winner, holding the other three sides fixed.
+    for (var pass = 0; pass < 3; pass++) {
+      for (var sideIdx = 0; sideIdx < 4; sideIdx++) {
+        var axisLen = sideIdx < 2 ? w : h;
+        var cur = sideIdx === 0 ? best.x0 : sideIdx === 1 ? best.x1 : sideIdx === 2 ? best.y0 : best.y1;
+        var win = pass === 0
+          ? (sideIdx < 2 ? baseL.gridStep : baseT.gridStep) + 1
+          : Math.max(4, Math.round(0.008 * axisLen));
+        var lo = Math.max(0, cur - win);
+        var hi = Math.min(axisLen, cur + win);
+        var localBest = best;
+        for (var p = lo; p <= hi; p++) {
+          if (p === cur) continue;
+          var rx0 = sideIdx === 0 ? p : best.x0;
+          var rx1 = sideIdx === 1 ? p : best.x1;
+          var ry0 = sideIdx === 2 ? p : best.y0;
+          var ry1 = sideIdx === 3 ? p : best.y1;
+          if (rx1 - rx0 < Math.max(8, w * opts.minSideFraction)) continue;
+          if (ry1 - ry0 < Math.max(8, h * opts.minSideFraction)) continue;
+          var refined = scoreRect(rx0, ry0, rx1, ry1);
+          if (refined && refined.score > localBest.score + 1e-9) localBest = refined;
+        }
+        best = localBest;
+      }
+    }
+
+    var bx0 = best.x0, bx1 = best.x1, by0 = best.y0, by1 = best.y1;
+
+    // Post-processing: avoid hairline shaves of flat covers, and extend to a
+    // border-touching image edge when the opposite side is already flush.
+    if (!(bx0 === 0 && bx1 === w && by0 === 0 && by1 === h)) {
+      var tl = bx0 / w, tr = (w - bx1) / w, tt = by0 / h, tb = (h - by1) / h;
+      var trims = [tl, tr, tt, tb];
+      var anyTrim = false, allTiny = true;
+      for (var ti = 0; ti < 4; ti++) {
+        if (trims[ti] > 0.0005) anyTrim = true;
+        if (trims[ti] >= opts.tinyTrim) allTiny = false;
+      }
+      if (!anyTrim || allTiny) {
+        bx0 = 0; bx1 = w; by0 = 0; by1 = h;
+      } else {
+        if (by0 === 0 && tb > 0 && tb <= opts.edgeSnap) by1 = h;
+        if (by1 === h && tt > 0 && tt <= opts.edgeSnap) by0 = 0;
+        if (bx0 === 0 && tr > 0 && tr <= opts.edgeSnap) bx1 = w;
+        if (bx1 === w && tl > 0 && tl <= opts.edgeSnap) bx0 = 0;
+      }
+    }
+
+    var crop = {
+      x: bx0 / w,
+      y: by0 / h,
+      width: (bx1 - bx0) / w,
+      height: (by1 - by0) / h
+    };
+    var isFull = bx0 === 0 && bx1 === w && by0 === 0 && by1 === h;
+    if (isFull) crop = { x: 0, y: 0, width: 1, height: 1 };
+
+    return {
+      crop: crop,
+      trimmed: {
+        left: bx0 / w,
+        top: by0 / h,
+        right: (w - bx1) / w,
+        bottom: (h - by1) / h
+      },
+      isFull: isFull,
+      score: round4(best.score),
+      fullScore: round4(fullScore),
+      work: { width: w, height: h },
+      debug: {
+        evaluated: evaluated,
+        seed: usedSeed,
+        satSeed: satSeed,
+        satScore: satScore,
+        satCandidateAccepted: usedSeed === 'saturation'
+      }
+    };
+  }
+
+  return {
+    detectCover: detectCover,
+    defaults: DEFAULTS
+  };
+});
