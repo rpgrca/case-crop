@@ -5,7 +5,9 @@
   "description": "Static, privacy-friendly browser tool that crops Nintendo Switch cover art out of case photos and saves it as <name>-cropped.<ext>.",
   "scripts": {
     "test": "node --test tests/",
-    "serve": "python3 -m http.server 8080"
+    "serve": "python3 -m http.server 8080",
+    "samples:review": "node scripts/samples-server.mjs",
+    "test:samples": "node scripts/test-samples.mjs"
   },
   "license": "MIT"
 }

@@ -69,7 +69,11 @@ Deploying is just copying these files to any static host (GitHub Pages, Netlify,
 | `app.js` | Multi-file intake, tab and queue state, lazy source cache, canvas rendering, corner dragging, ratio lock, per-tab saving |
 | `favicon.svg` | App icon |
 | `tests/detector.test.js` | Synthetic-image detector tests using `node:test` |
-| `tests/real-images.test.js` | Real-image regression tests with small palette PNG fixtures in `tests/fixtures/` |
+| `tests/real-images.test.js` | Real-image regression tests driven by `tests/fixtures/manifest.json` |
+| `tests/samples/README.md` | Local sample corpus workflow (`npm run samples:review`); sample images/baselines are ignored |
+| `tests/review.html`, `tests/review.js` | Local crop review and baseline-acceptance page |
+| `scripts/samples-server.mjs` | Local review server, baseline saver and fixture promoter |
+| `scripts/test-samples.mjs` | Offline regression runner for saved local sample baselines |
 
 ## Tests
 
@@ -78,6 +82,8 @@ npm test        # or: node --test tests/
 ```
 
 The tests generate synthetic scenes in memory (flat artwork, white studio packshot with clear plastic rim, saturated label on a dark speckled backdrop, tight physical case with glossy frame, a large image that exercises internal resampling, a dark cover with near-black top/bottom artwork bands, a pale-topped pastel cover, and a monochrome manga-style cover with a red Switch corner), check the detected pixel rectangle, and cover option overrides and malformed input. `tests/real-images.test.js` adds real-image regression checks using small palette-quantised fixtures in `tests/fixtures/` for `s-l1200.jpg`, `81sbng5Lr+L.jpg`, `91HlvESOlOS.jpg`, the Wanderer cover, `Remothered-Broken-Porcelain` and `c94ww2yvpfse1.jpg`, including full-bleed covers, bottom artwork/logo preservation and Switch 2 red plastic-case label detection.
+
+For local full-resolution samples, drop images into `tests/samples/` (ignored by git), run `npm run samples:review`, accept the crops that look right on the review page, and click **Save baselines**. Then `npm run test:samples` checks those saved baselines offline. A **Promote to fixture** action can promote a reviewed sample into the committed `tests/fixtures/` manifest. See `tests/samples/README.md` for details.
 
 ## Notes & limitations
 

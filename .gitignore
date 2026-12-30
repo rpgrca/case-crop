@@ -2,3 +2,5 @@ node_modules/
 .codegraph/
 .DS_Store
 *.log
+tests/samples/*
+!tests/samples/README.md
