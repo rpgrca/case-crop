@@ -16,6 +16,7 @@ const { detectCover } = require('../detector.js');
  *   91HlvESOlOS.png               <- 91HlvESOlOS.jpg
  *   the-wanderer.png              <- the-wanderer-...limitedgamenews.com_.jpg
  *   remothered-broken-porcelain.png <- Remothered-Broken-Porcelain---Nintendo-Switch.jpeg
+ *   c94ww2yvpfse1.png             <- c94ww2yvpfse1.jpg (Switch 2 red plastic case)
  */
 
 const FIXTURES = path.join(__dirname, 'fixtures');
@@ -164,4 +165,10 @@ test('real cover Remothered-Broken-Porcelain…: keeps full bottom artwork', () 
   const { img, res } = loadFixture('remothered-broken-porcelain.png');
   assert.equal(res.isFull, false);
   assertBox(cropPx(res, img.width, img.height), { x0: 4, y0: 22, x1: 494, y1: 818 }, 4, 'Remothered');
+});
+
+test('real cover c94ww2yvpfse1.jpg: Switch 2 red case crops label without plastic rim', () => {
+  const { img, res } = loadFixture('c94ww2yvpfse1.png');
+  assert.equal(res.isFull, false);
+  assertBox(cropPx(res, img.width, img.height), { x0: 4, y0: 25, x1: 490, y1: 816 }, 4, 'Switch 2 red case');
 });

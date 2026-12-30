@@ -8,7 +8,12 @@
  *   2. Candidate edges come from a coarse grid plus edge/content-step peaks.
  *   3. Extra seed: union bounding box of large blobs in a saturation mask
  *      (great for colourful covers on black, speckled or neutral backdrops).
- *   4. Score rectangles by mean artwork saturation, boundary evidence, a 5:8
+ *   4. Red-pixel clustering finds the Switch corner logo/banner and anchors
+ *      the top-left corner to the printed artwork edge.
+ *   5. A red plastic case rim is masked as backdrop; on Switch 2 covers the
+ *      pure-red full-width top banner plus the rim's inner edge give the label
+ *      bounds directly.
+ *   6. Score rectangles by mean artwork saturation, boundary evidence, a 5:8
  *      aspect prior and area, then refine each side to working-pixel accuracy.
  *
  * Pure, dependency-free JavaScript. Works in the browser
@@ -352,6 +357,91 @@
     var meanGrad = boxBlur(gradMag, w, h, 1);
     var meanSat = boxBlur(sat, w, h, 2);
 
+    /* A red plastic case forms a broad, low-fill frame of slightly pinker red
+     * around the printed label. Treat that frame as non-artwork backdrop. */
+    var plasticFrame = (function () {
+      var mask = new Uint8Array(N);
+      for (var pi = 0; pi < N; pi++) {
+        var pr = R[pi], pg = G[pi], pb = B[pi];
+        if (pr > 120 && pg > 0.14 * pr && pg < 0.32 * pr &&
+            pb > 0.15 * pr && pb < 0.35 * pr && Math.abs(pg - pb) < 0.09 * pr) {
+          mask[pi] = 1;
+        }
+      }
+      var seen = new Uint8Array(N);
+      var stack = new Int32Array(N);
+      var comp = new Int32Array(N);
+      var frame = null;
+      for (var start = 0; start < N; start++) {
+        if (!mask[start] || seen[start]) continue;
+        var sp = 0, cn = 0;
+        stack[sp++] = start;
+        seen[start] = 1;
+        var l = w, r = -1, t = h, bt = -1;
+        while (sp > 0) {
+          var idx = stack[--sp];
+          comp[cn++] = idx;
+          var px = idx % w, py = (idx / w) | 0;
+          if (px < l) l = px;
+          if (px > r) r = px;
+          if (py < t) t = py;
+          if (py > bt) bt = py;
+          var nb;
+          if (px > 0) { nb = idx - 1; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+          if (px < w - 1) { nb = idx + 1; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+          if (py > 0) { nb = idx - w; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+          if (py < h - 1) { nb = idx + w; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+        }
+        var bw = r - l + 1, bh = bt - t + 1;
+        if (cn >= N * 0.015 && bw >= w * 0.85 && bh >= h * 0.85 &&
+            cn / (bw * bh) <= 0.35) {
+          if (!frame) frame = new Uint8Array(N);
+          for (var ci = 0; ci < cn; ci++) frame[comp[ci]] = 1;
+        }
+      }
+      if (!frame) return null;
+      // Find the inner opening of the frame (top/bottom/right; left may be open).
+      var cx0 = Math.floor(w * 0.2), cx1 = Math.ceil(w * 0.8);
+      var cy0 = Math.floor(h * 0.2), cy1 = Math.ceil(h * 0.8);
+      var spanX = Math.max(1, cx1 - cx0), spanY = Math.max(1, cy1 - cy0);
+      function rowHeavy(y) {
+        var count = 0;
+        for (var xx = cx0; xx < cx1; xx++) if (frame[y * w + xx]) count++;
+        return count > spanX * 0.5;
+      }
+      function colHeavy(x) {
+        var count = 0;
+        for (var yy = cy0; yy < cy1; yy++) if (frame[yy * w + x]) count++;
+        return count > spanY * 0.5;
+      }
+      var top = null, bottom = null, right = null, left = null, y, x;
+      var started = false;
+      for (y = 0; y < h; y++) {
+        var rh = rowHeavy(y);
+        if (rh) started = true;
+        else if (started) { top = y; break; }
+      }
+      started = false;
+      for (y = h - 1; y >= 0; y--) {
+        var rb = rowHeavy(y);
+        if (rb) started = true;
+        else if (started) { bottom = y + 1; break; }
+      }
+      started = false;
+      for (x = w - 1; x >= 0; x--) {
+        var cr = colHeavy(x);
+        if (cr) started = true;
+        else if (started) { right = x + 1; break; }
+      }
+      started = false;
+      for (x = 0; x < w; x++) {
+        var cl = colHeavy(x);
+        if (cl) started = true;
+        else if (started) { left = x; break; }
+      }
+      return { mask: frame, top: top, bottom: bottom, left: left, right: right };
+    })();
+
     /* Strong red pixels mark the Nintendo Switch corner logo/banner. Its
      * top-left corner sits on the printed artwork's top-left corner. */
     var switchAnchor = (function () {
@@ -399,12 +489,65 @@
       return best;
     })();
 
+    /* The Switch 2 top banner is a wide, solid, pure-red band across the full
+     * width of the printed label. It is much more saturated than the red
+     * plastic case, so its bounding box gives the label's top and side edges. */
+    var switchBanner = (function () {
+      var mask = new Uint8Array(N);
+      for (var bi = 0; bi < N; bi++) {
+        var br = R[bi], bg = G[bi], bb = B[bi];
+        if (br > 150 && bg < 0.15 * br && bb < 0.28 * br) mask[bi] = 1;
+      }
+      var seen = new Uint8Array(N);
+      var stack = new Int32Array(N);
+      var minArea = Math.max(24, Math.floor(N * 0.008));
+      var best = null, bestArea = 0;
+      for (var start = 0; start < N; start++) {
+        if (!mask[start] || seen[start]) continue;
+        var sp = 0;
+        stack[sp++] = start;
+        seen[start] = 1;
+        var area = 0, l = w, r = -1, t = h, bt = -1;
+        while (sp > 0) {
+          var idx = stack[--sp];
+          var px = idx % w, py = (idx / w) | 0;
+          area++;
+          if (px < l) l = px;
+          if (px > r) r = px;
+          if (py < t) t = py;
+          if (py > bt) bt = py;
+          var nb;
+          if (px > 0) { nb = idx - 1; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+          if (px < w - 1) { nb = idx + 1; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+          if (py > 0) { nb = idx - w; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+          if (py < h - 1) { nb = idx + w; if (!seen[nb] && mask[nb]) { seen[nb] = 1; stack[sp++] = nb; } }
+        }
+        if (area < minArea) continue;
+        var bw = r - l + 1, bh = bt - t + 1;
+        var fill = area / (bw * bh);
+        var aspect = bw / bh;
+        if (fill < 0.45 || aspect < 1.8 || aspect > 12) continue;
+        if (t > h * 0.35 || l > w * 0.45 || bw < w * 0.25) continue;
+        if (area > bestArea) {
+          bestArea = area;
+          best = { x0: l, y0: t, x1: r + 1, y1: bt + 1, area: area, fill: fill, aspect: aspect };
+        }
+      }
+      return best;
+    })();
+
     // Content = colourful and/or detailed: used to locate boundaries.
     var content = new Float32Array(N);
     // Art score = mainly chroma: used to compare whole rectangles. Clear
     // plastic and neutral backdrops score low even when they have highlights.
     var artMap = new Float32Array(N);
     for (i = 0; i < N; i++) {
+      if (plasticFrame && plasticFrame.mask[i]) {
+        meanSat[i] = 0;
+        content[i] = 0;
+        artMap[i] = 0;
+        continue;
+      }
       var cSat = clamp01(meanSat[i] / 0.24);
       var cTex = clamp01(localStd[i] / 0.085);
       var cGrad = clamp01(meanGrad[i] / 0.06);
@@ -866,6 +1009,21 @@
       }
     })();
 
+    if (switchBanner && plasticFrame) {
+      // The Switch 2 banner spans the full label width, so it supplies the
+      // left edge when the red rim is open/transparent on that side.
+      var pfLeft = plasticFrame.left != null ? plasticFrame.left : switchBanner.x0;
+      var pfTop = plasticFrame.top, pfRight = plasticFrame.right, pfBottom = plasticFrame.bottom;
+      if (pfTop != null && pfBottom != null && pfRight != null &&
+          pfRight - pfLeft >= w * 0.3 && pfBottom - pfTop >= h * 0.4) {
+        var pfRatio = (pfRight - pfLeft) / (pfBottom - pfTop);
+        if (pfRatio >= 0.45 && pfRatio <= 0.85) {
+          var pfCand = scoreRect(pfLeft, pfTop, pfRight, pfBottom);
+          if (pfCand) { best = pfCand; usedSeed = 'banner'; }
+        }
+      }
+    }
+
     var bx0 = best.x0, bx1 = best.x1, by0 = best.y0, by1 = best.y1;
 
     // If the detected top-left sits right on the switch logo corner, use the
@@ -924,7 +1082,9 @@
         satSeed: satSeed,
         satScore: satScore,
         satCandidateAccepted: usedSeed === 'saturation',
-        anchor: switchAnchor
+        anchor: switchAnchor,
+        banner: switchBanner,
+        plasticFrame: plasticFrame ? { top: plasticFrame.top, bottom: plasticFrame.bottom, left: plasticFrame.left, right: plasticFrame.right } : null
       }
     };
   }

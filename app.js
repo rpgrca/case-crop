@@ -1266,6 +1266,10 @@
       var doc = activeDoc();
       if (!doc || doc.status !== 'ready' || !doc.source || doc.sourceLoading) return;
       e.preventDefault();
+      // Cancel default pointer behaviour (text selection) but keep the handle
+      // keyboard-focusable: Firefox does not focus a button whose pointerdown
+      // is cancelled, so do it explicitly for arrow-key nudging after a drag.
+      try { btn.focus({ preventScroll: true }); } catch (err) { btn.focus(); }
       state.drag = { corner: corner, pointerId: e.pointerId, button: btn };
       btn.classList.add('is-dragging');
       els.stage.classList.add('is-adjusting');
