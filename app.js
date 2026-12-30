@@ -3,13 +3,13 @@
   'use strict';
 
   var Detector = window.CoverDetector;
+  var ProfileCatalog = window.CaseCropProfiles;
+  var DEFAULT_PROFILE_ID = (ProfileCatalog && ProfileCatalog.defaultProfileId) || 'switch';
   var MIME = {
     'image/png':  { mime: 'image/png',  ext: 'png',  kind: 'PNG'  },
     'image/jpeg': { mime: 'image/jpeg', ext: 'jpg',  kind: 'JPG'  },
     'image/webp': { mime: 'image/webp', ext: 'webp', kind: 'WEBP' }
   };
-  var RATIO_W = 5;
-  var RATIO_H = 8;
   var MAX_PIXELS = 100000000;
   var MAX_SIDE = 16384;
   var MAX_CACHED_SOURCES = 3;
@@ -49,6 +49,12 @@
   var els = {
     brandBtn: $('brandBtn'),
     headerNewBtn: $('headerNewBtn'),
+    profileSelect: $('profileSelect'),
+    profileEyebrow: $('profileEyebrow'),
+    profileLede: $('profileLede'),
+    profileFeatureRatio: $('profileFeatureRatio'),
+    ratioLockTitle: $('ratioLockTitle'),
+    ratioLockHint: $('ratioLockHint'),
     landingView: $('landingView'),
     editorView: $('editorView'),
     dropZone: $('dropZone'),
@@ -92,6 +98,7 @@
 
   var state = {
     view: 'landing',
+    profileId: DEFAULT_PROFILE_ID,
     docs: [],               // all open image tabs, in tab order
     activeId: null,
     nextDocId: 1,
@@ -115,6 +122,21 @@
 
   /* ───────────────────────────── Helpers ───────────────────────────────── */
   function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+  function activeProfile() {
+    if (!ProfileCatalog) return null;
+    return ProfileCatalog.get(state.profileId) || ProfileCatalog.getDefault();
+  }
+
+  function profileLabel() {
+    var profile = activeProfile();
+    return profile ? profile.label : 'CaseCrop';
+  }
+
+  function ratioLockSpec() {
+    var profile = activeProfile();
+    return (profile && profile.ratioLock) || { width: 5, height: 8 };
+  }
 
   function formatBytes(bytes) {
     if (!bytes) return '0 KB';
@@ -381,13 +403,58 @@
     return promise;
   }
 
+  function populateProfileSelector() {
+    if (!ProfileCatalog || !els.profileSelect) return;
+    els.profileSelect.innerHTML = '';
+    ProfileCatalog.list().forEach(function (item) {
+      var option = document.createElement('option');
+      option.value = item.id;
+      option.textContent = item.label;
+      els.profileSelect.appendChild(option);
+    });
+    var profile = activeProfile();
+    if (profile) els.profileSelect.value = profile.id;
+  }
+
+  function applyProfileUI() {
+    var profile = activeProfile();
+    if (!profile) return;
+    document.body.dataset.profile = profile.id;
+    if (els.profileSelect) els.profileSelect.value = profile.id;
+    var copy = profile.copy || {};
+    if (els.profileEyebrow && copy.landingEyebrow) els.profileEyebrow.textContent = copy.landingEyebrow;
+    if (els.profileLede && copy.landingLede) els.profileLede.textContent = copy.landingLede;
+    if (els.profileFeatureRatio && copy.featureRatioHtml) els.profileFeatureRatio.innerHTML = copy.featureRatioHtml;
+    if (els.ratioLockTitle && copy.ratioLockTitle) els.ratioLockTitle.textContent = copy.ratioLockTitle;
+    if (els.ratioLockHint && copy.ratioLockHint) els.ratioLockHint.textContent = copy.ratioLockHint;
+    updateDocumentTitle(state.view === 'editor' ? activeDoc() : null);
+  }
+
+  function changeProfile(id) {
+    if (!ProfileCatalog) return;
+    var next = ProfileCatalog.get(id);
+    if (!next) {
+      var current = activeProfile();
+      if (els.profileSelect && current) els.profileSelect.value = current.id;
+      return;
+    }
+    if (next.id === state.profileId) return;
+    var hadDocs = state.docs.length > 0;
+    state.profileId = next.id;
+    if (hadDocs) {
+      startOver();
+      showToast('Profile changed to ' + next.label + '. Current images were cleared.', 'info');
+    }
+    applyProfileUI();
+  }
+
   /* ───────────────────────────── Views ─────────────────────────────────── */
   function updateDocumentTitle(doc) {
     if (state.view === 'editor' && doc && doc.status === 'ready') {
       var base = splitExt(doc.displayName).base || doc.displayName || 'Cover';
-      document.title = base + ' — CaseCrop';
+      document.title = base + ' — ' + profileLabel();
     } else {
-      document.title = 'CaseCrop — Switch cover cropper';
+      document.title = profileLabel() + ' — cover image cropper';
     }
   }
 
@@ -398,7 +465,7 @@
     els.editorView.hidden = true;
     els.landingView.hidden = false;
     els.headerNewBtn.hidden = true;
-    document.title = 'CaseCrop — Switch cover cropper';
+    document.title = profileLabel() + ' — cover image cropper';
     window.scrollTo(0, 0);
     if (focusDrop) {
       setTimeout(function () {
@@ -584,7 +651,7 @@
               throw userError('That image is too large to process here (limit: 100 megapixels and 16384 px per side).');
             }
             var imageData = makeWorkImage(handle.source, W, H);
-            var result = Detector.detectCover(imageData);
+            var result = Detector.detectCover(imageData, activeProfile() ? activeProfile().detector : undefined);
             if (generation !== state.generation) {
               if (handle.close) { try { handle.close(); } catch (e) { /* ignore */ } }
               return;
@@ -1178,12 +1245,12 @@
     var w, h;
 
     if (doc.ratioLocked) {
-      var kMax = Math.max(1, Math.min(Math.floor(maxW / RATIO_W), Math.floor(maxH / RATIO_H)));
-      var kMin = Math.min(kMax, Math.max(1, Math.ceil(minDim(doc) / RATIO_W)));
-      var k = Math.round((wantW / RATIO_W + wantH / RATIO_H) / 2);
+      var kMax = Math.max(1, Math.min(Math.floor(maxW / ratioLockSpec().width), Math.floor(maxH / ratioLockSpec().height)));
+      var kMin = Math.min(kMax, Math.max(1, Math.ceil(minDim(doc) / ratioLockSpec().width)));
+      var k = Math.round((wantW / ratioLockSpec().width + wantH / ratioLockSpec().height) / 2);
       k = clamp(k, kMin, kMax);
-      w = RATIO_W * k;
-      h = RATIO_H * k;
+      w = ratioLockSpec().width * k;
+      h = ratioLockSpec().height * k;
     } else {
       var loW = Math.min(Math.floor(maxW), minDim(doc));
       var loH = Math.min(Math.floor(maxH), minDim(doc));
@@ -1208,13 +1275,13 @@
       applyCorner(corner, cx, cy);
     } else {
       var grow = (ddx * m.dx + ddy * m.dy) > 0;
-      var kW = Math.round((p.x1 - p.x0) / RATIO_W);
-      var kMax = Math.max(1, Math.min(Math.floor((m.dx > 0 ? doc.width - p[m.ax] : p[m.ax]) / RATIO_W),
-                                     Math.floor((m.dy > 0 ? doc.height - p[m.ay] : p[m.ay]) / RATIO_H)));
-      var kMin = Math.min(kMax, Math.max(1, Math.ceil(minDim(doc) / RATIO_W)));
+      var kW = Math.round((p.x1 - p.x0) / ratioLockSpec().width);
+      var kMax = Math.max(1, Math.min(Math.floor((m.dx > 0 ? doc.width - p[m.ax] : p[m.ax]) / ratioLockSpec().width),
+                                     Math.floor((m.dy > 0 ? doc.height - p[m.ay] : p[m.ay]) / ratioLockSpec().height)));
+      var kMin = Math.min(kMax, Math.max(1, Math.ceil(minDim(doc) / ratioLockSpec().width)));
       var stepK = big ? 5 : 1;
       var k = clamp(kW + (grow ? stepK : -stepK), kMin, kMax);
-      var w = RATIO_W * k, h = RATIO_H * k;
+      var w = ratioLockSpec().width * k, h = ratioLockSpec().height * k;
       var x0 = m.dx > 0 ? p[m.ax] : p[m.ax] - w;
       var y0 = m.dy > 0 ? p[m.ay] : p[m.ay] - h;
       setCropPx(x0, y0, x0 + w, y0 + h, doc);
@@ -1230,12 +1297,12 @@
     var W = doc.width, H = doc.height;
     var cx = (p.x0 + p.x1) / 2, cy = (p.y0 + p.y1) / 2;
     var area = (p.x1 - p.x0) * (p.y1 - p.y0);
-    var k = Math.max(1, Math.round(Math.sqrt(area / (RATIO_W * RATIO_H))));
+    var k = Math.max(1, Math.round(Math.sqrt(area / (ratioLockSpec().width * ratioLockSpec().height))));
     var maxW = 2 * Math.min(cx, W - cx);
     var maxH = 2 * Math.min(cy, H - cy);
-    var kFit = Math.max(1, Math.min(Math.floor(maxW / RATIO_W), Math.floor(maxH / RATIO_H)));
+    var kFit = Math.max(1, Math.min(Math.floor(maxW / ratioLockSpec().width), Math.floor(maxH / ratioLockSpec().height)));
     k = Math.min(k, kFit);
-    var w = RATIO_W * k, h = RATIO_H * k;
+    var w = ratioLockSpec().width * k, h = ratioLockSpec().height * k;
     var x0 = Math.round(cx - w / 2), y0 = Math.round(cy - h / 2);
     x0 = clamp(x0, 0, W - w);
     y0 = clamp(y0, 0, H - h);
@@ -1459,6 +1526,11 @@
 
   els.cropBtn.addEventListener('click', saveCroppedImage);
   els.tabList.addEventListener('keydown', onTabListKeyDown);
+  if (els.profileSelect) {
+    els.profileSelect.addEventListener('change', function () {
+      changeProfile(els.profileSelect.value);
+    });
+  }
 
   /* Global drag & drop.
    * Native file drags are inconsistent across browsers and desktops: Chromium
@@ -1615,6 +1687,9 @@
     var doc = activeDoc();
     if (state.view === 'editor' && doc && doc.status === 'ready' && doc.source && !doc.sourceLoading) render();
   });
+
+  populateProfileSelector();
+  applyProfileUI();
 
   // Expose a tiny handle for debugging and tests.
   window.CaseCrop = {

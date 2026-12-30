@@ -1,6 +1,8 @@
-# CaseCrop — Switch cover image cropper
+# CaseCrop — cover image cropper
 
-A static, single-page web tool for turning photos and scans of Nintendo Switch game cases into clean cover-art images. Select or drop one or several images, let CaseCrop find the printed artwork in each, fine-tune the four corner points if needed, and save each crop as `name-cropped.ext`. Every image gets its own tab with an independent crop, ratio lock and filename.
+A static, single-page, profile-configurable web tool for turning photos and scans of game cases into clean cover-art images. Select or drop one or several images, let CaseCrop find the printed artwork in each, fine-tune the four corner points if needed, and save each crop as `name-cropped.ext`. Every image gets its own tab with an independent crop, ratio lock and filename.
+
+Platform behavior is configured through profiles in `profiles.js`. The current profile is **CaseCrop/Switch** (Nintendo Switch / Switch 2); the project package and folder are named `case-crop` and future console profiles can be added without enabling Switch-only colour rules for them.
 
 No build step, no dependencies, no backend. Images are processed entirely in the browser and never uploaded.
 
@@ -26,13 +28,13 @@ Deploying is just copying these files to any static host (GitHub Pages, Netlify,
    - Each tab shows a thumbnail, filename, status (`Analyzing…`, `Auto crop`, `Full image` or `Manual crop`) and a close button. Use **Add images** (or **Start over** in the header to clear everything) to manage the batch.
    - Decoded images are cached lazily (up to 3) with LRU eviction; the active image is never evicted, and evicted tabs re-decode transparently with their crop intact when reopened.
    - Tabs can be switched with the mouse or `ArrowLeft` / `ArrowRight` / `Home` / `End`. Closing the active tab selects its neighbour; closing the last tab returns to the landing page.
-3. **Automatic crop** runs for each image in the browser (`detector.js`):
+3. **Automatic crop** runs for each image in the browser (`detector.js` + the active profile in `profiles.js`):
    - Scores each pixel for artwork-ness (chroma, detail, edges).
    - Searches candidate rectangles from a coarse 2% grid, colour-edge peaks and content-step peaks, plus the bounding box of large blobs in a saturation mask.
-   - Ranks rectangles by mean artwork saturation, boundary evidence, a 5:8 aspect prior, area and how little artwork is left outside — then refines each side at working-pixel resolution.
+   - Ranks rectangles by mean artwork saturation, boundary evidence, the profile's target aspect ratio, area and how little artwork is left outside — then refines each side at working-pixel resolution.
    - Boundary gating is conditional: outer-case rims are penalised when a boundary has both a crisp colour edge and a content step inside a neutral band, while dark or pale artwork edges (black margins, white-haired/pastel tops) keep their edge evidence. Content steps are scaled by whether the boundary itself has a real edge, so a clear plastic rim or dark gradient cannot borrow the artwork edge several pixels away.
-   - When a strong red Switch corner logo (or a Switch 2 red top banner) is detected, its top-left corner acts as a soft top-left anchor for the printed artwork. It seeds the search and snaps the crop corner when the detector lands right on it.
-   - A red plastic case rim is detected as a broad, low-fill frame of slightly pinker red and treated as backdrop rather than artwork. On Switch 2 covers, the pure-red full-width top banner supplies the label's left edge and the rim's inner edge supplies the top/right/bottom bounds, so the crop excludes the surrounding red plastic.
+   - **CaseCrop/Switch profile only:** a strong red Switch corner logo (or a Switch 2 red top banner) acts as a soft top-left anchor for the printed artwork. A red plastic case rim is detected as a broad, low-fill frame of slightly pinker red and treated as backdrop rather than artwork. On Switch 2 covers, the pure-red full-width top banner supplies the label's left edge and the rim's inner edge supplies the top/right/bottom bounds.
+   - Non-Switch profiles do not run the red logo, red banner or red plastic-frame logic; those features are opt-in flags in the profile's detector configuration.
    - Full-bleed artwork that runs flush to three image edges (or is trimmed by only a hair) is kept as the full image instead of shaving off a logo or promo strip at the remaining edge.
    - A short outward snap recovers plain near-black artwork margins when a stronger printed edge lies just outside the chosen line.
    - Leaves clear/glossy plastic rims, outer case edges, shadows and studio backdrops outside the crop.
@@ -42,7 +44,7 @@ Deploying is just copying these files to any static host (GitHub Pages, Netlify,
    - The uploaded image is shown against a dark checkerboard, with everything outside the crop dimmed.
    - Four corner points can be dragged with mouse, pen or touch. A rule-of-thirds grid appears while adjusting.
    - With a corner focused, arrow keys move it by 1 px; hold Shift for 10 px.
-   - **Lock 5:8 cover ratio** keeps the standard Switch cover proportions while dragging or nudging. Locked crops are exact integer multiples (width = 5k, height = 8k).
+   - The ratio lock is configured per profile (CaseCrop/Switch uses **Lock 5:8 cover ratio**, with exact integer multiples width = 5k, height = 8k).
    - **Reset to auto** restores the detected crop (and releases the ratio lock). **Use full image** selects the whole image.
    - Crop, ratio lock, output name and save state are independent for every tab.
 5. **Crop & save image** renders the active tab's selected region at full source resolution and downloads it. There is no batch-save button; save each tab individually.
@@ -65,7 +67,8 @@ Deploying is just copying these files to any static host (GitHub Pages, Netlify,
 | --- | --- |
 | `index.html` | Page structure, inline SVG icons/illustration |
 | `styles.css` | Responsive layout, landing page, tabs bar, editor, handles, overlays, toasts |
-| `detector.js` | Dependency-free cover-rectangle detector (browser + Node) |
+| `profiles.js` | Profile registry: detector options, feature flags, ratio lock and profile-specific copy |
+| `detector.js` | Dependency-free cover-rectangle detector (browser + Node); platform features are opt-in options |
 | `app.js` | Multi-file intake, tab and queue state, lazy source cache, canvas rendering, corner dragging, ratio lock, per-tab saving |
 | `favicon.svg` | App icon |
 | `tests/detector.test.js` | Synthetic-image detector tests using `node:test` |
@@ -83,11 +86,12 @@ npm test        # or: node --test tests/
 
 The tests generate synthetic scenes in memory (flat artwork, white studio packshot with clear plastic rim, saturated label on a dark speckled backdrop, tight physical case with glossy frame, a large image that exercises internal resampling, a dark cover with near-black top/bottom artwork bands, a pale-topped pastel cover, and a monochrome manga-style cover with a red Switch corner), check the detected pixel rectangle, and cover option overrides and malformed input. `tests/real-images.test.js` adds real-image regression checks using small palette-quantised fixtures in `tests/fixtures/` for `s-l1200.jpg`, `81sbng5Lr+L.jpg`, `91HlvESOlOS.jpg`, the Wanderer cover, `Remothered-Broken-Porcelain` and `c94ww2yvpfse1.jpg`, including full-bleed covers, bottom artwork/logo preservation and Switch 2 red plastic-case label detection.
 
-For local full-resolution samples, drop images into `tests/samples/` (ignored by git), run `npm run samples:review`, accept the crops that look right on the review page, and click **Save baselines**. Then `npm run test:samples` checks those saved baselines offline. A **Promote to fixture** action can promote a reviewed sample into the committed `tests/fixtures/` manifest. See `tests/samples/README.md` for details.
+For local full-resolution samples, put images into a per-profile folder such as `tests/samples/switch/` (ignored by git), run `npm run samples:review`, accept the crops that look right on the review page, and click **Save baselines**. Then `npm run test:samples` checks all profile folders offline. A **Promote to fixture** action can promote a reviewed sample into the committed `tests/fixtures/` manifest, including its profile id. See `tests/samples/README.md` for details.
 
 ## Notes & limitations
 
-- The detector is a tuned heuristic aimed at **portrait Switch covers** (roughly 5:8). It leans on colour and edges, so it works best when the printed art is more colourful/detailed than the plastic border and backdrop. Clear plastic photographed over a busy wooden or patterned table, strongly tilted/perspective photos, or non-Switch aspect ratios may need a few corner drags — or **Use full image** / **Reset to auto** as a starting point.
+- The current **CaseCrop/Switch** profile is tuned for portrait Switch covers (roughly 5:8). It leans on colour and edges, so it works best when the printed art is more colourful/detailed than the plastic border and backdrop. Clear plastic photographed over a busy wooden or patterned table, strongly tilted/perspective photos, or non-Switch aspect ratios may need a few corner drags — or **Use full image** / **Reset to auto** as a starting point.
+- The detector core accepts profile options (`targetRatio`, `minRatio`, `maxRatio`, aspect/evidence weights and opt-in feature flags). Additional console profiles (DS, PS4, PS5, generic) can be added in `profiles.js` with their own ratio settings and feature modules.
 - Results are deliberately snapped to the working copy (longest side 840 px) and mapped back to full-resolution pixel edges, so auto-crop precision is roughly ±1–3 source pixels for typical images. Manual corner adjustments and the final render are in full source pixels.
 - Background analysis runs sequentially (one image at a time) with a small paint yield between images, so the active editor stays responsive. Up to 3 decoded images are cached; switching back to an evicted tab briefly shows **Loading image…** while it re-decodes.
 - Limits: 100 megapixels and 16,384 px per side; PNG, JPEG and WebP only. HEIC and SVG are not supported.
@@ -96,7 +100,14 @@ For local full-resolution samples, drop images into `tests/samples/` (ignored by
 
 ## Tuning
 
-All heuristic weights live in `DEFAULTS` at the top of `detector.js` (`targetRatio`, `aspectWeight`, `areaWeight`, `evidenceWeight`, `cutPenalty`, `tinyTrim`, `edgeSnap`, …). `detectCover(imageData, options)` accepts overrides without mutating the defaults, which makes it easy to evaluate variants in tests or from the console:
+All heuristic weights live in `DEFAULTS` at the top of `detector.js` (`targetRatio`, `minRatio`, `maxRatio`, `aspectWeight`, `areaWeight`, `evidenceWeight`, `cutPenalty`, `tinyTrim`, `edgeSnap`, plus feature flags). `detectCover(imageData, options)` accepts overrides without mutating the defaults. The app passes the selected profile's `detector` object; tests do the same:
+
+```js
+const profile = CaseCropProfiles.get('switch');
+CoverDetector.detectCover(imageData, profile.detector)
+```
+
+For quick experiments, pass overrides directly:
 
 ```js
 CoverDetector.detectCover(imageData, { aspectWeight: 0.3 })

@@ -118,7 +118,7 @@
   <header class="top">
     <div>
       <h1>CaseCrop sample review</h1>
-      <p class="sub">Drop cover images into <code>tests/samples/</code>, review the crops below, then accept the ones that look right and click <strong>Save baselines</strong>. Baselines, caches and images in that folder stay ignored by git.</p>
+      <p class="sub">Drop cover images into <code>tests/samples/&lt;profile&gt;/</code> (for example <code>tests/samples/switch/</code>), review the crops below, then accept the ones that look right and click <strong>Save baselines</strong>. Baselines, caches and images in that folder stay ignored by git.</p>
     </div>
     <div class="actions">
       <button id="acceptAll" class="btn" type="button">Accept all new/changed</button>
@@ -129,6 +129,7 @@
   <div id="summary" class="summary">Loading samples…</div>
   <main id="cards" class="cards"></main>
   <div id="toast" class="toast" hidden role="status"></div>
+  <script src="/profiles.js"></script>
   <script src="/detector.js"></script>
   <script src="/review.js"></script>
 </body>

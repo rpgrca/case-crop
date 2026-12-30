@@ -1,5 +1,5 @@
 /* ──────────────────────────────────────────────────────────────────────────
-   CaseCrop — Switch cover cropper
+   CaseCrop — cover image cropper
    ────────────────────────────────────────────────────────────────────────── */
 :root {
   --bg: #f2efe9;
@@ -134,6 +134,39 @@ svg { display: block; }
 .brand-dot { color: var(--red); }
 
 .header-side { display: flex; align-items: center; gap: 10px; min-width: 0; }
+
+.profile-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 4px 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 253, 250, .72);
+  color: var(--muted);
+  font-size: .68rem;
+  font-weight: 750;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.profile-picker-label { white-space: nowrap; }
+.profile-picker select {
+  height: 28px;
+  max-width: 148px;
+  padding: 0 24px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 700 .74rem/1.2 var(--font);
+  letter-spacing: -.01em;
+  text-transform: none;
+  cursor: pointer;
+}
+.profile-picker select:focus-visible { outline: 3px solid rgba(229, 9, 27, .35); outline-offset: 2px; }
 
 .privacy-pill {
   display: inline-flex;
@@ -1206,6 +1239,9 @@ code {
   .privacy-long { display: none; }
   .privacy-short { display: inline; }
   .privacy-pill { height: 34px; padding: 0 11px 0 9px; }
+  .profile-picker { height: 34px; padding: 0 2px 0 7px; }
+  .profile-picker-label { display: none; }
+  .profile-picker select { height: 28px; max-width: 124px; font-size: .69rem; padding: 0 18px 0 7px; }
   .btn-sm { height: 34px; padding: 0 11px; }
 
   .landing { padding: 8px 16px 28px; gap: 26px; }
@@ -1258,12 +1294,14 @@ code {
 
 @media (max-width: 560px) {
   .queue-status #queueText { display: none; }
+  .profile-picker select { max-width: 108px; }
 }
 
 @media (max-width: 480px) {
   .new-long { display: none; }
   .new-short { display: inline; }
-  body[data-view="editor"] .privacy-pill { display: none; }
+  .privacy-pill { display: none; }
+  .profile-picker select { max-width: 132px; }
   body[data-view="editor"] .new-long { display: inline; }
   body[data-view="editor"] .new-short { display: none; }
 }

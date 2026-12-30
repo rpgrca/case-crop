@@ -1,8 +1,8 @@
 {
-  "name": "switch-cover-image-cropper",
+  "name": "case-crop",
   "version": "1.0.0",
   "private": true,
-  "description": "Static, privacy-friendly browser tool that crops Nintendo Switch cover art out of case photos and saves it as <name>-cropped.<ext>.",
+  "description": "Static, privacy-friendly, profile-configurable browser tool that crops printed game cover art out of case photos and saves it as <name>-cropped.<ext>.",
   "scripts": {
     "test": "node --test tests/",
     "serve": "python3 -m http.server 8080",

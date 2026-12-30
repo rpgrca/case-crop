@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CaseCrop — Switch cover cropper</title>
-  <meta name="description" content="Drop one or more Nintendo Switch game case photos and crop out just the printed cover art. Automatic detection, a tab per image, four corner handles, saved as name-cropped. Nothing leaves your browser.">
+  <title>CaseCrop/Switch — cover image cropper</title>
+  <meta name="description" content="Crop printed cover art from game case photos. Automatic detection, a tab per image, four corner handles, saved as name-cropped. Nothing leaves your browser.">
   <meta name="theme-color" content="#f2efe9">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -21,6 +21,10 @@
     </button>
 
     <div class="header-side">
+      <label class="profile-picker" for="profileSelect">
+        <span class="profile-picker-label">Profile</span>
+        <select id="profileSelect" aria-label="Cover profile"></select>
+      </label>
       <span class="privacy-pill">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>
         <span class="privacy-long">On-device · nothing uploaded</span>
@@ -37,9 +41,9 @@
     <!-- ───────────────────────── Landing / drop state ───────────────────────── -->
     <section class="landing" id="landingView" aria-labelledby="landingTitle">
       <div class="landing-copy">
-        <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>For Nintendo Switch cover art</p>
+        <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span><span id="profileEyebrow">For Nintendo Switch cover art</span></p>
         <h1 id="landingTitle">Crop the case.<br><span class="hl">Keep the cover.</span></h1>
-        <p class="lede">Drop one or several photos or scans of Switch game cases. CaseCrop finds the printed artwork in each and leaves the clear plastic border, shadows and tabletop outside the crop.</p>
+        <p class="lede" id="profileLede">Drop one or several photos or scans of Switch game cases. CaseCrop finds the printed artwork in each and leaves the clear plastic border, shadows and tabletop outside the crop.</p>
 
         <ul class="feature-list" aria-label="Features">
           <li>
@@ -52,7 +56,7 @@
           </li>
           <li>
             <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><path d="M12 9v6m-3-3h6"/></svg></span>
-            <span><strong>Fine-tune &amp; save</strong><small>Four corner points, optional 5:8 lock, <code>name-cropped.jpg</code></small></span>
+            <span><strong>Fine-tune &amp; save</strong><small id="profileFeatureRatio">Four corner points, optional 5:8 lock, <code>name-cropped.jpg</code></small></span>
           </li>
         </ul>
 
@@ -225,8 +229,8 @@
 
           <label class="switch-row" for="ratioLock">
             <span class="switch-copy">
-              <strong>Lock 5:8 cover ratio</strong>
-              <small>Standard Switch cover proportions</small>
+              <strong id="ratioLockTitle">Lock 5:8 cover ratio</strong>
+              <small id="ratioLockHint">Standard Switch cover proportions</small>
             </span>
             <input type="checkbox" id="ratioLock" class="sr-only">
             <span class="switch-ui" aria-hidden="true"></span>
@@ -267,6 +271,7 @@
   <div class="toast-region" id="toastRegion" role="status" aria-live="polite"></div>
   <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" multiple hidden>
 
+  <script src="profiles.js"></script>
   <script src="detector.js"></script>
   <script src="app.js"></script>
 </body>

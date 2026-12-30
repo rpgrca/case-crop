@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { detectCover } = require('../detector.js');
+const { get: getProfile } = require('../profiles.js');
 const { decodePng } = require('./png.js');
 
 /*
@@ -37,8 +38,10 @@ function assertBox(actual, expected, tolerance, label) {
 
 for (const entry of manifest.fixtures) {
   test(entry.title, () => {
+    const profile = getProfile(entry.profile || 'switch');
+    assert.ok(profile, 'Unknown profile for ' + entry.fixture + ': ' + entry.profile);
     const img = decodePng(path.join(FIXTURES, entry.fixture));
-    const res = detectCover(img);
+    const res = detectCover(img, profile.detector);
     if (entry.full) {
       assert.equal(res.isFull, true);
       assert.deepEqual(res.crop, { x: 0, y: 0, width: 1, height: 1 });

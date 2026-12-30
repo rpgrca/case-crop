@@ -3,6 +3,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { detectCover, defaults } = require('../detector.js');
+const { get: getProfile } = require('../profiles.js');
+
+const switchOptions = getProfile('switch').detector;
+function detectSwitch(img, options) {
+  return detectCover(img, Object.assign({}, switchOptions, options || {}));
+}
 
 /* --------------------------------------------------------------------------
  * Synthetic image helpers — no dependencies, no binary fixtures.
@@ -300,35 +306,35 @@ function monoCoverWithRedCorner() {
 
 test('flat full-bleed artwork is kept as the full image', () => {
   const img = flatCover();
-  const res = detectCover(img);
+  const res = detectSwitch(img);
   assert.equal(res.isFull, true);
   assert.deepEqual(res.crop, { x: 0, y: 0, width: 1, height: 1 });
 });
 
 test('white studio packshot: trims plastic shell and white backdrop', () => {
   const img = whitePackshot();
-  const res = detectCover(img);
+  const res = detectSwitch(img);
   assert.equal(res.isFull, false);
   assertBox(cropPx(res, img.width, img.height), { x0: 250, y0: 100, x1: 750, y1: 900 }, 6, 'white packshot');
 });
 
 test('saturated label on dark speckled backdrop', () => {
   const img = darkLabel();
-  const res = detectCover(img);
+  const res = detectSwitch(img);
   assert.equal(res.isFull, false);
   assertBox(cropPx(res, img.width, img.height), { x0: 90, y0: 80, x1: 710, y1: 1072 }, 6, 'dark label');
 });
 
 test('tight physical case photo: excludes glossy plastic frame', () => {
   const img = tightPlasticCase();
-  const res = detectCover(img);
+  const res = detectSwitch(img);
   assert.equal(res.isFull, false);
   assertBox(cropPx(res, img.width, img.height), { x0: 70, y0: 70, x1: 730, y1: 1126 }, 6, 'tight plastic case');
 });
 
 test('large images are resampled internally without changing the crop', () => {
   const img = largePackshot();
-  const res = detectCover(img);
+  const res = detectSwitch(img);
   assert.ok(Math.max(img.width, img.height) > defaults.maxDim);
   assert.ok(res.work.width <= defaults.maxDim && res.work.height <= defaults.maxDim);
   assert.equal(res.isFull, false);
@@ -337,21 +343,21 @@ test('large images are resampled internally without changing the crop', () => {
 
 test('dark cover: keeps near-black top and bottom artwork bands', () => {
   const img = darkCover();
-  const res = detectCover(img);
+  const res = detectSwitch(img);
   assert.equal(res.isFull, false);
   assertBox(cropPx(res, img.width, img.height), { x0: 18, y0: 30, x1: 498, y1: 810 }, 12, 'dark cover');
 });
 
 test('pale-topped cover: does not mistake a light artwork top for backdrop', () => {
   const img = paleCover();
-  const res = detectCover(img);
+  const res = detectSwitch(img);
   assert.equal(res.isFull, false);
   assertBox(cropPx(res, img.width, img.height), { x0: 20, y0: 34, x1: 500, y1: 816 }, 18, 'pale cover');
 });
 
 test('monochrome cover: red Switch corner anchors crop inside clear plastic', () => {
   const img = monoCoverWithRedCorner();
-  const res = detectCover(img);
+  const res = detectSwitch(img);
   assert.equal(res.isFull, false);
   assertBox(cropPx(res, img.width, img.height), { x0: 44, y0: 57, x1: 463, y1: 743 }, 10, 'monochrome cover');
   assert.ok(res.debug.anchor, 'red Switch corner was detected');
@@ -359,12 +365,21 @@ test('monochrome cover: red Switch corner anchors crop inside clear plastic', ()
 
 test('options can override the target aspect ratio and thresholds', () => {
   const img = whitePackshot();
-  const tuned = detectCover(img, { targetRatio: 0.625, evidenceWeight: 0.25 });
+  const tuned = detectSwitch(img, { targetRatio: 0.625, evidenceWeight: 0.25 });
   const box = cropPx(tuned, img.width, img.height);
   assert.ok(box.x1 - box.x0 > 400 && box.y1 - box.y0 > 700);
   // Public defaults must not have been mutated by the call.
   assert.equal(defaults.targetRatio, 0.625);
   assert.equal(defaults.evidenceWeight, 0.25);
+});
+
+test('extracted Switch features stay disabled for generic detection', () => {
+  const img = monoCoverWithRedCorner();
+  const res = detectCover(img);
+  assert.equal(res.debug.profileId, 'generic');
+  assert.equal(res.debug.anchor, null);
+  assert.equal(res.debug.banner, null);
+  assert.equal(res.debug.plasticFrame, null);
 });
 
 test('detectCover rejects malformed input', () => {

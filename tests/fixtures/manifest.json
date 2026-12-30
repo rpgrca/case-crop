@@ -5,40 +5,61 @@
       "fixture": "s-l1200.png",
       "source": "s-l1200.jpg",
       "title": "real cover s-l1200.jpg: full-bleed artwork is kept whole",
-      "full": true
+      "full": true,
+      "profile": "switch"
     },
     {
       "fixture": "81sbng5Lr+L.png",
       "source": "81sbng5Lr+L.jpg",
       "title": "real cover 81sbng5Lr+L.jpg: full-bleed artwork is kept whole",
-      "full": true
+      "full": true,
+      "profile": "switch"
     },
     {
       "fixture": "the-wanderer.png",
       "source": "the-wanderer-frankensteins-creature-physical-retail-release-asia-multi-language-nintendo-switch-cover-www.limitedgamenews.com_.jpg",
-      "title": "real cover the-wanderer…: full-bleed artwork is kept whole",
-      "full": true
+      "title": "real cover the-wanderer\u2026: full-bleed artwork is kept whole",
+      "full": true,
+      "profile": "switch"
     },
     {
       "fixture": "91HlvESOlOS.png",
       "source": "91HlvESOlOS.jpg",
       "title": "real cover 91HlvESOlOS.jpg: keeps bottom artwork above the plastic border",
-      "box": [4, 22, 494, 818],
-      "tolerancePx": 4
+      "box": [
+        4,
+        22,
+        494,
+        818
+      ],
+      "tolerancePx": 4,
+      "profile": "switch"
     },
     {
       "fixture": "remothered-broken-porcelain.png",
       "source": "Remothered-Broken-Porcelain---Nintendo-Switch.jpeg",
-      "title": "real cover Remothered-Broken-Porcelain…: keeps full bottom artwork",
-      "box": [4, 22, 494, 818],
-      "tolerancePx": 4
+      "title": "real cover Remothered-Broken-Porcelain\u2026: keeps full bottom artwork",
+      "box": [
+        4,
+        22,
+        494,
+        818
+      ],
+      "tolerancePx": 4,
+      "profile": "switch"
     },
     {
       "fixture": "c94ww2yvpfse1.png",
       "source": "c94ww2yvpfse1.jpg",
       "title": "real cover c94ww2yvpfse1.jpg: Switch 2 red case crops label without plastic rim",
-      "box": [4, 25, 490, 816],
-      "tolerancePx": 4
+      "box": [
+        4,
+        25,
+        490,
+        816
+      ],
+      "tolerancePx": 4,
+      "profile": "switch"
     }
   ]
 }

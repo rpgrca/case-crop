@@ -12,12 +12,14 @@ const ROOT = path.resolve(path.dirname(__filename), '..');
 const require = createRequire(import.meta.url);
 const { detectCover } = require('../detector.js');
 const { decodePng } = require('../tests/png.js');
+const {
+  list: listProfiles,
+  get: getProfile
+} = require('../profiles.js');
 
-const SAMPLES_DIR = process.env.SAMPLES_DIR
+const SAMPLES_ROOT = process.env.SAMPLES_DIR
   ? path.resolve(process.env.SAMPLES_DIR)
   : path.join(ROOT, 'tests', 'samples');
-const CACHE_DIR = path.join(SAMPLES_DIR, '.cache');
-const EXPECTED_FILE = path.join(SAMPLES_DIR, 'expected.json');
 const FIXTURES_DIR = process.env.FIXTURES_DIR
   ? path.resolve(process.env.FIXTURES_DIR)
   : path.join(ROOT, 'tests', 'fixtures');
@@ -25,6 +27,7 @@ const MANIFEST_FILE = path.join(FIXTURES_DIR, 'manifest.json');
 const REVIEW_HTML = path.join(ROOT, 'tests', 'review.html');
 const REVIEW_JS = path.join(ROOT, 'tests', 'review.js');
 const DETECTOR_JS = path.join(ROOT, 'detector.js');
+const PROFILES_JS = path.join(ROOT, 'profiles.js');
 
 const IMAGE_TYPES = {
   '.png': 'image/png',
@@ -33,35 +36,49 @@ const IMAGE_TYPES = {
   '.webp': 'image/webp'
 };
 
+function profileDirFor(profileId) {
+  return path.join(SAMPLES_ROOT, profileId);
+}
+
+function cacheDirFor(profileId) {
+  return path.join(profileDirFor(profileId), '.cache');
+}
+
+function expectedFileFor(profileId) {
+  return path.join(profileDirFor(profileId), 'expected.json');
+}
+
 function cacheNameFor(name) {
   return crypto.createHash('sha1').update(name).digest('hex').slice(0, 16) + '.png';
 }
 
-function cachePathFor(name) {
-  return path.join(CACHE_DIR, cacheNameFor(name));
+function cachePathFor(profileId, name) {
+  return path.join(cacheDirFor(profileId), cacheNameFor(name));
 }
 
-function listSampleFiles() {
-  if (!fs.existsSync(SAMPLES_DIR)) return [];
-  return fs.readdirSync(SAMPLES_DIR, { withFileTypes: true })
+function listProfileImages(profileId) {
+  const dir = profileDirFor(profileId);
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && IMAGE_TYPES[path.extname(entry.name).toLowerCase()])
     .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
 }
 
-function readExpected() {
-  if (!fs.existsSync(EXPECTED_FILE)) {
+function readExpectedFor(profileId) {
+  const file = expectedFileFor(profileId);
+  if (!fs.existsSync(file)) {
     return { version: 1, tolerancePx: 4, samples: {} };
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(EXPECTED_FILE, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!parsed || typeof parsed !== 'object') throw new Error('bad file');
     if (!parsed.samples || typeof parsed.samples !== 'object') parsed.samples = {};
     if (typeof parsed.tolerancePx !== 'number') parsed.tolerancePx = 4;
     parsed.version = 1;
     return parsed;
   } catch (err) {
-    console.warn('Warning: could not read expected.json; starting fresh.');
+    console.warn(`Warning: could not read ${file}; starting fresh.`);
     return { version: 1, tolerancePx: 4, samples: {} };
   }
 }
@@ -111,8 +128,7 @@ function cropPx(crop, width, height) {
 
 function validateCrop(crop) {
   if (!crop || typeof crop !== 'object') throw new Error('Missing crop');
-  const keys = ['x', 'y', 'width', 'height'];
-  for (const key of keys) {
+  for (const key of ['x', 'y', 'width', 'height']) {
     if (!Number.isFinite(Number(crop[key]))) throw new Error('Invalid crop.' + key);
   }
   const x = Number(crop.x), y = Number(crop.y), width = Number(crop.width), height = Number(crop.height);
@@ -176,54 +192,67 @@ async function handleSave(req, res) {
   if (!payload || typeof payload !== 'object') {
     return sendJson(res, 400, { error: 'Invalid save payload' });
   }
-  const currentFiles = new Set(listSampleFiles());
-  const entries = payload.entries && typeof payload.entries === 'object' ? payload.entries : {};
-  const caches = payload.caches && typeof payload.caches === 'object' ? payload.caches : {};
-  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  const profilePayloads = payload.profiles && typeof payload.profiles === 'object' ? payload.profiles : {};
+  const cachePayloads = payload.caches && typeof payload.caches === 'object' ? payload.caches : {};
+  const responseProfiles = {};
 
-  const output = {
-    version: 1,
-    tolerancePx: clampTolerance(payload.tolerancePx),
-    samples: {}
-  };
+  for (const profileId of Object.keys(profilePayloads)) {
+    const profile = getProfile(profileId);
+    if (!profile) throw new Error('Unknown profile: ' + profileId);
+    const incoming = profilePayloads[profileId];
+    if (!incoming || typeof incoming !== 'object') continue;
+    const currentFiles = new Set(listProfileImages(profileId));
+    const entries = incoming.entries && typeof incoming.entries === 'object' ? incoming.entries : {};
+    const profileCaches = cachePayloads[profileId] && typeof cachePayloads[profileId] === 'object'
+      ? cachePayloads[profileId]
+      : {};
+    const cacheDir = cacheDirFor(profileId);
+    fs.mkdirSync(cacheDir, { recursive: true });
 
-  for (const name of Object.keys(entries)) {
-    if (!currentFiles.has(name)) continue;
-    const source = entries[name];
-    const crop = validateCrop(source.crop);
-    const cachePath = cachePathFor(name);
-    let image;
-    if (Object.prototype.hasOwnProperty.call(caches, name)) {
-      const png = parsePngDataUrl(caches[name]);
-      image = decodePng(png);
-      fs.writeFileSync(cachePath, png);
-    } else {
-      if (!fs.existsSync(cachePath)) {
-        throw new Error('Missing normalized cache for ' + name + '. Accept/save from the review page.');
-      }
-      image = decodePng(cachePath);
-    }
-    const entry = {
-      width: image.width,
-      height: image.height,
-      sourceWidth: Number.isFinite(Number(source.sourceWidth)) ? Math.round(Number(source.sourceWidth)) : null,
-      sourceHeight: Number.isFinite(Number(source.sourceHeight)) ? Math.round(Number(source.sourceHeight)) : null,
-      sourceMtimeMs: Number.isFinite(Number(source.sourceMtimeMs)) ? Number(source.sourceMtimeMs) : null,
-      crop,
-      cache: path.basename(cachePath)
+    const output = {
+      version: 1,
+      tolerancePx: clampTolerance(incoming.tolerancePx),
+      samples: {}
     };
-    output.samples[name] = entry;
-  }
 
-  writeJson(EXPECTED_FILE, output);
-
-  const keepCaches = new Set(Object.values(output.samples).map((entry) => entry.cache));
-  for (const file of fs.readdirSync(CACHE_DIR)) {
-    if (!keepCaches.has(file)) {
-      try { fs.unlinkSync(path.join(CACHE_DIR, file)); } catch (err) { /* ignore */ }
+    for (const name of Object.keys(entries)) {
+      if (!currentFiles.has(name)) continue;
+      const source = entries[name];
+      const crop = validateCrop(source.crop);
+      const cachePath = cachePathFor(profileId, name);
+      let image;
+      if (Object.prototype.hasOwnProperty.call(profileCaches, name)) {
+        const png = parsePngDataUrl(profileCaches[name]);
+        image = decodePng(png);
+        fs.writeFileSync(cachePath, png);
+      } else {
+        if (!fs.existsSync(cachePath)) {
+          throw new Error(`Missing normalized cache for ${profileId}/${name}. Accept/save from the review page.`);
+        }
+        image = decodePng(cachePath);
+      }
+      output.samples[name] = {
+        width: image.width,
+        height: image.height,
+        sourceWidth: Number.isFinite(Number(source.sourceWidth)) ? Math.round(Number(source.sourceWidth)) : null,
+        sourceHeight: Number.isFinite(Number(source.sourceHeight)) ? Math.round(Number(source.sourceHeight)) : null,
+        sourceMtimeMs: Number.isFinite(Number(source.sourceMtimeMs)) ? Number(source.sourceMtimeMs) : null,
+        crop,
+        cache: path.basename(cachePath)
+      };
     }
+
+    writeJson(expectedFileFor(profileId), output);
+    const keepCaches = new Set(Object.values(output.samples).map((entry) => entry.cache));
+    for (const file of fs.readdirSync(cacheDir)) {
+      if (!keepCaches.has(file)) {
+        try { fs.unlinkSync(path.join(cacheDir, file)); } catch (err) { /* ignore */ }
+      }
+    }
+    responseProfiles[profileId] = output;
   }
-  sendJson(res, 200, { ok: true, expected: output });
+
+  sendJson(res, 200, { ok: true, profiles: responseProfiles });
 }
 
 async function handlePromote(req, res) {
@@ -234,24 +263,30 @@ async function handlePromote(req, res) {
   } catch (err) {
     return sendJson(res, 400, { error: 'Invalid JSON body' });
   }
+  const profileId = String(payload && payload.profile || '');
+  const profile = getProfile(profileId);
+  if (!profile) return sendJson(res, 400, { error: 'Unknown profile: ' + profileId });
   const name = String(payload && payload.name || '');
-  if (!listSampleFiles().includes(name)) {
-    return sendJson(res, 400, { error: 'Sample not found in tests/samples: ' + name });
+  if (!listProfileImages(profileId).includes(name)) {
+    return sendJson(res, 400, { error: `Sample not found in tests/samples/${profileId}/: ` + name });
   }
   const png = parsePngDataUrl(payload.cacheData);
   const image = decodePng(png);
-  const detection = detectCover(image);
+  const detection = detectCover(image, profile.detector);
   const box = cropPx(detection.crop, image.width, image.height);
 
   const manifest = readManifest();
-  let manifestEntry = manifest.fixtures.find((entry) => entry.source === name) || null;
+  let manifestEntry = manifest.fixtures.find(
+    (entry) => entry.source === name && (entry.profile || 'switch') === profile.id
+  ) || null;
   let fixtureName;
   if (manifestEntry) {
     fixtureName = manifestEntry.fixture;
   } else {
     const ext = path.extname(name);
-    const slug = path.basename(name, ext).toLowerCase()
+    let slug = path.basename(name, ext).toLowerCase()
       .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'sample';
+    if (profile.id !== 'switch') slug = profile.id + '-' + slug;
     const used = new Set(manifest.fixtures.map((entry) => entry.fixture));
     fixtureName = slug + '.png';
     let suffix = 2;
@@ -266,10 +301,11 @@ async function handlePromote(req, res) {
 
   const title = (typeof payload.title === 'string' && payload.title.trim())
     ? payload.title.trim().slice(0, 180)
-    : 'promoted sample: ' + name;
+    : `promoted sample (${profile.label}): ` + name;
   const entry = {
     fixture: fixtureName,
     source: name,
+    profile: profile.id,
     title
   };
   if (detection.isFull) {
@@ -302,41 +338,59 @@ async function handleRequest(req, res) {
     if (req.method === 'GET' && pathname === '/detector.js') {
       return serveFile(res, DETECTOR_JS, 'text/javascript; charset=utf-8');
     }
+    if (req.method === 'GET' && pathname === '/profiles.js') {
+      return serveFile(res, PROFILES_JS, 'text/javascript; charset=utf-8');
+    }
     if (req.method === 'GET' && pathname === '/favicon.ico') {
       res.writeHead(204);
       res.end();
       return;
     }
     if (req.method === 'GET' && pathname === '/api/samples') {
-      const expected = readExpected();
-      const samples = listSampleFiles().map((name) => {
-        const stat = fs.statSync(path.join(SAMPLES_DIR, name));
-        return {
-          name,
-          url: '/samples/' + encodeURIComponent(name),
-          size: stat.size,
-          mtimeMs: stat.mtimeMs,
-          cacheExists: fs.existsSync(cachePathFor(name))
-        };
-      });
-      return sendJson(res, 200, { samples, expected });
+      const samples = [];
+      for (const profile of listProfiles()) {
+        const expected = readExpectedFor(profile.id);
+        for (const name of listProfileImages(profile.id)) {
+          const stat = fs.statSync(path.join(profileDirFor(profile.id), name));
+          samples.push({
+            profile: profile.id,
+            profileLabel: profile.label,
+            name,
+            url: '/samples/' + encodeURIComponent(profile.id) + '/' + encodeURIComponent(name),
+            size: stat.size,
+            mtimeMs: stat.mtimeMs,
+            cacheExists: fs.existsSync(cachePathFor(profile.id, name)),
+            tolerancePx: expected.tolerancePx,
+            baseline: expected.samples[name] || null
+          });
+        }
+      }
+      return sendJson(res, 200, { profiles: listProfiles(), samples });
     }
     if (req.method === 'GET' && pathname.startsWith('/samples/')) {
-      let name;
+      const parts = pathname.slice('/samples/'.length).split('/');
+      if (parts.length !== 2) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+      let profileId, name;
       try {
-        name = decodeURIComponent(pathname.slice('/samples/'.length));
+        profileId = decodeURIComponent(parts[0]);
+        name = decodeURIComponent(parts[1]);
       } catch (err) {
         res.writeHead(400);
         res.end('Bad filename');
         return;
       }
-      if (!name || name !== path.basename(name) || name.includes('\\') || name === '.' || name === '..' ||
+      if (!getProfile(profileId) ||
+          !name || name !== path.basename(name) || name.includes('\\') || name === '.' || name === '..' ||
           !IMAGE_TYPES[path.extname(name).toLowerCase()]) {
         res.writeHead(404);
         res.end('Not found');
         return;
       }
-      const file = path.join(SAMPLES_DIR, name);
+      const file = path.join(profileDirFor(profileId), name);
       if (!fs.existsSync(file)) {
         res.writeHead(404);
         res.end('Not found');
@@ -388,7 +442,7 @@ function listen(port, attempt = 0) {
     console.log('');
     console.log('CaseCrop sample review');
     console.log('  URL:     ' + url);
-    console.log('  Samples: ' + SAMPLES_DIR);
+    console.log('  Samples: ' + SAMPLES_ROOT + ' (one folder per profile)');
     console.log('  Fixtures:' + FIXTURES_DIR);
     console.log('');
     console.log('Review crops, accept the ones that look right, then click "Save baselines".');

@@ -1,7 +1,7 @@
 /*
  * CoverDetector — finds the printed cover rectangle inside a photo of a
- * physical Nintendo Switch game case, leaving the clear plastic border,
- * shadows and backdrop outside the crop.
+ * game case, leaving the plastic border, shadows and backdrop outside the
+ * crop. Platform-specific colour/logo clues are enabled by profiles.
  *
  * Strategy
  *   1. Rate every pixel for "artwork-ness" (chroma, local detail, edges).
@@ -42,7 +42,14 @@
     aspectSigma: 0.2,
     minSideFraction: 0.2,
     tinyTrim: 0.012,     // insets smaller than this on every side -> no crop
-    edgeSnap: 0.028      // bleed-to-edge snap tolerance
+    edgeSnap: 0.028,     // bleed-to-edge snap tolerance
+    minRatio: 0.42,      // allowed crop aspect-ratio range
+    maxRatio: 1.08,
+    profileId: 'generic',
+    // Optional platform features; profiles opt into these explicitly.
+    switchRedLogoAnchor: false,
+    switch2RedBanner: false,
+    redPlasticFrame: false
   };
 
   function clamp(value, min, max) {
@@ -359,7 +366,7 @@
 
     /* A red plastic case forms a broad, low-fill frame of slightly pinker red
      * around the printed label. Treat that frame as non-artwork backdrop. */
-    var plasticFrame = (function () {
+    var plasticFrame = !opts.redPlasticFrame ? null : (function () {
       var mask = new Uint8Array(N);
       for (var pi = 0; pi < N; pi++) {
         var pr = R[pi], pg = G[pi], pb = B[pi];
@@ -444,7 +451,7 @@
 
     /* Strong red pixels mark the Nintendo Switch corner logo/banner. Its
      * top-left corner sits on the printed artwork's top-left corner. */
-    var switchAnchor = (function () {
+    var switchAnchor = !opts.switchRedLogoAnchor ? null : (function () {
       var mask = new Uint8Array(N);
       for (var ai = 0; ai < N; ai++) {
         var ar = R[ai], ag = G[ai], ab = B[ai];
@@ -492,7 +499,7 @@
     /* The Switch 2 top banner is a wide, solid, pure-red band across the full
      * width of the printed label. It is much more saturated than the red
      * plastic case, so its bounding box gives the label's top and side edges. */
-    var switchBanner = (function () {
+    var switchBanner = !opts.switch2RedBanner ? null : (function () {
       var mask = new Uint8Array(N);
       for (var bi = 0; bi < N; bi++) {
         var br = R[bi], bg = G[bi], bb = B[bi];
@@ -910,7 +917,7 @@
             var cIsFull = cx0 === 0 && cx1 === w && cy0 === 0 && cy1 === h;
             if (!cIsFull) {
               var cRatio = cw / ch;
-              if (cRatio < 0.42 || cRatio > 1.08) continue;
+              if (cRatio < opts.minRatio || cRatio > opts.maxRatio) continue;
             }
             var cand = scoreRect(cx0, cy0, cx1, cy1);
             if (!cand) continue;
@@ -1082,6 +1089,7 @@
         satSeed: satSeed,
         satScore: satScore,
         satCandidateAccepted: usedSeed === 'saturation',
+        profileId: opts.profileId,
         anchor: switchAnchor,
         banner: switchBanner,
         plasticFrame: plasticFrame ? { top: plasticFrame.top, bottom: plasticFrame.bottom, left: plasticFrame.left, right: plasticFrame.right } : null

@@ -4,7 +4,6 @@
   const MAX_DIM = 840;
   const state = {
     samples: [],
-    tolerancePx: 4,
     saving: false
   };
 
@@ -58,7 +57,7 @@
     return `${box.x0},${box.y0} → ${box.x1},${box.y1} (${box.x1 - box.x0} × ${box.y1 - box.y0} px)`;
   }
 
-  function compareCrops(current, baseline) {
+  function compareCrops(current, baseline, tolerancePx) {
     if (current.width !== baseline.width || current.height !== baseline.height) {
       return { matches: false, diff: Infinity };
     }
@@ -68,7 +67,7 @@
     for (const key of ['x0', 'y0', 'x1', 'y1']) {
       maxDiff = Math.max(maxDiff, Math.abs(a[key] - b[key]));
     }
-    return { matches: maxDiff <= state.tolerancePx, diff: maxDiff };
+    return { matches: maxDiff <= tolerancePx, diff: maxDiff };
   }
 
   function cloneBaseline(entry) {
@@ -91,7 +90,7 @@
     sample.matches = false;
     sample.diff = Infinity;
     if (sample.baseline) {
-      const cmp = compareCrops(sample.current, sample.baseline);
+      const cmp = compareCrops(sample.current, sample.baseline, sample.tolerancePx);
       sample.matches = cmp.matches;
       sample.diff = cmp.diff;
     }
@@ -192,7 +191,7 @@
     const titleWrap = makeEl('div');
     titleWrap.append(
       makeEl('div', 'name', sample.name),
-      makeEl('div', 'meta', `${sample.current.sourceWidth} × ${sample.current.sourceHeight} source · work ${sample.current.width} × ${sample.current.height} · ${formatBytes(sample.size)}`)
+      makeEl('div', 'meta', `${sample.profileLabel || sample.profile} · ${sample.current.sourceWidth} × ${sample.current.sourceHeight} source · work ${sample.current.width} × ${sample.current.height} · ${formatBytes(sample.size)}`)
     );
     const badge = makeEl('span', 'badge');
     head.append(titleWrap, badge);
@@ -266,9 +265,10 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            profile: sample.profile,
             name: sample.name,
             title,
-            tolerancePx: state.tolerancePx,
+            tolerancePx: sample.tolerancePx,
             cacheData: sample.canvas.toDataURL('image/png')
           })
         });
@@ -317,11 +317,15 @@
     const newOrChanged = active.filter((sample) => !sample.baseline || !sample.matches).length;
     const pending = active.filter((sample) => needsSave(sample)).length;
     const canAccept = !state.saving && active.some((sample) => (!sample.baseline || !sample.matches) && !sample.accepted);
-    const parts = [`${total} sample${total === 1 ? '' : 's'}`];
+    const labels = Array.from(new Set(active.map((sample) => sample.profileLabel || sample.profile))).sort();
+    const tolerances = Array.from(new Set(active.map((sample) => sample.tolerancePx))).sort((a, b) => a - b);
+    const parts = [];
+    if (labels.length) parts.push(labels.join(', '));
+    parts.push(`${total} sample${total === 1 ? '' : 's'}`);
     if (errors) parts.push(`${errors} unreadable`);
     parts.push(`${newOrChanged} new/changed`);
     parts.push(`${pending} pending save`);
-    parts.push(`tolerance ±${state.tolerancePx} px`);
+    if (tolerances.length) parts.push(`tolerance ±${tolerances.join('/')} px`);
     els.summary.textContent = parts.join(' · ');
     els.saveBtn.disabled = state.saving || pending === 0;
     els.saveBtn.textContent = state.saving ? 'Saving…' : (pending ? `Save baselines (${pending})` : 'Save baselines');
@@ -333,8 +337,8 @@
     els.cards.innerHTML = '';
     if (!state.samples.length) {
       const empty = makeEl('div', 'empty');
-      const strong = makeEl('strong', '', 'No images in tests/samples');
-      empty.append(strong, document.createTextNode('Drop PNG, JPG or WebP cover images into tests/samples/, then click Reload.'));
+      const strong = makeEl('strong', '', 'No images in tests/samples/<profile>');
+      empty.append(strong, document.createTextNode('Drop PNG, JPG or WebP cover images into tests/samples/<profile>/ (for example tests/samples/switch/), then click Reload.'));
       els.cards.appendChild(empty);
       updateToolbar();
       return;
@@ -355,7 +359,9 @@
     return img;
   }
 
-  async function createSample(meta, baselineEntry) {
+  async function createSample(meta) {
+    const profile = window.CaseCropProfiles ? window.CaseCropProfiles.get(meta.profile) : null;
+    if (!profile) throw new Error('Unknown profile: ' + meta.profile);
     const img = await loadImage(meta.url);
     const sourceWidth = img.naturalWidth;
     const sourceHeight = img.naturalHeight;
@@ -370,8 +376,11 @@
     ctx.imageSmoothingEnabled = true;
     // Keep default resampling here to match the app's detector input.
     ctx.drawImage(img, 0, 0, ww, wh);
-    const detection = window.CoverDetector.detectCover(ctx.getImageData(0, 0, ww, wh));
+    const detection = window.CoverDetector.detectCover(ctx.getImageData(0, 0, ww, wh), profile.detector);
     const sample = {
+      profile: meta.profile,
+      profileLabel: meta.profileLabel || profile.label,
+      tolerancePx: Number.isFinite(Number(meta.tolerancePx)) ? Number(meta.tolerancePx) : 4,
       name: meta.name,
       url: meta.url,
       size: meta.size,
@@ -390,7 +399,7 @@
           height: detection.crop.height
         }
       },
-      baseline: cloneBaseline(baselineEntry)
+      baseline: cloneBaseline(meta.baseline)
     };
     refreshDerived(sample);
     return sample;
@@ -403,17 +412,19 @@
     els.summary.textContent = 'Loading samples…';
     try {
       const data = await api('/api/samples');
-      state.tolerancePx = Number.isFinite(Number(data.expected && data.expected.tolerancePx))
-        ? Number(data.expected.tolerancePx)
-        : 4;
-      const expectedSamples = (data.expected && data.expected.samples) || {};
       state.samples = [];
       for (const meta of data.samples) {
         try {
-          const sample = await createSample(meta, expectedSamples[meta.name]);
+          const sample = await createSample(meta);
           state.samples.push(sample);
         } catch (err) {
-          state.samples.push({ name: meta.name, url: meta.url, error: err.message || String(err) });
+          state.samples.push({
+            profile: meta.profile,
+            profileLabel: meta.profileLabel,
+            name: meta.name,
+            url: meta.url,
+            error: err.message || String(err)
+          });
         }
       }
       render();
@@ -435,7 +446,7 @@
 
   async function save() {
     if (state.saving) return;
-    const entries = {};
+    const profiles = {};
     const caches = {};
     for (const sample of state.samples) {
       if (!sample.current) continue;
@@ -462,9 +473,15 @@
         };
       }
       if (!entry) continue;
-      entries[sample.name] = entry;
+      if (!profiles[sample.profile]) {
+        profiles[sample.profile] = { tolerancePx: sample.tolerancePx, entries: {} };
+      }
+      profiles[sample.profile].entries[sample.name] = entry;
       const uploadCache = !sample.cacheFresh && (sample.accepted || !sample.cacheExists);
-      if (uploadCache) caches[sample.name] = sample.canvas.toDataURL('image/png');
+      if (uploadCache) {
+        if (!caches[sample.profile]) caches[sample.profile] = {};
+        caches[sample.profile][sample.name] = sample.canvas.toDataURL('image/png');
+      }
     }
 
     state.saving = true;
@@ -473,17 +490,23 @@
       const result = await api('/api/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tolerancePx: state.tolerancePx, entries, caches })
+        body: JSON.stringify({ profiles, caches })
       });
+      let savedCount = 0;
       for (const sample of state.samples) {
         if (!sample.current) continue;
-        const saved = result.expected.samples[sample.name];
+        const profileResult = result.profiles && result.profiles[sample.profile];
+        const saved = profileResult && profileResult.samples && profileResult.samples[sample.name];
         sample.baseline = saved ? cloneBaseline(saved) : null;
         sample.cacheExists = !!saved;
+        if (profileResult && Number.isFinite(Number(profileResult.tolerancePx))) {
+          sample.tolerancePx = Number(profileResult.tolerancePx);
+        }
+        if (saved) savedCount++;
         refreshDerived(sample);
         refreshCard(sample);
       }
-      showToast(`Saved baselines for ${Object.keys(result.expected.samples).length} sample(s).`, 'success');
+      showToast(`Saved baselines for ${savedCount} sample(s).`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
