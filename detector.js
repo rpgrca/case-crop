@@ -628,6 +628,79 @@
           best = { x0: l, y0: t, x1: r + 1, y1: bt + 1, area: area, fill: fill, aspect: aspect };
         }
       }
+      // Some Switch 2 print sheets use the same red for the label banner and
+      // the plastic rim, so the regular pure-red mask merges them into one
+      // border-spanning component. Fall back to a brighter-red component that
+      // isolates the top banner, then find the label's bottom edge at the top
+      // of the red plastic rim.
+      if (!plasticFrame) {
+        var brightMask = new Uint8Array(N);
+        for (var bi = 0; bi < N; bi++) {
+          if (R[bi] > 225 && G[bi] < 0.15 * R[bi] && B[bi] < 0.28 * R[bi]) brightMask[bi] = 1;
+        }
+        var seenBright = new Uint8Array(N);
+        var stackBright = new Int32Array(N);
+        var minBrightArea = Math.max(24, Math.floor(N * 0.008));
+        var brightBest = null, brightBestArea = 0;
+        for (var startB = 0; startB < N; startB++) {
+          if (!brightMask[startB] || seenBright[startB]) continue;
+          var spB = 0;
+          stackBright[spB++] = startB;
+          seenBright[startB] = 1;
+          var areaB = 0, lB = w, rB = -1, tB = h, btB = -1;
+          while (spB > 0) {
+            var idxB = stackBright[--spB];
+            var pxB = idxB % w, pyB = (idxB / w) | 0;
+            areaB++;
+            if (pxB < lB) lB = pxB;
+            if (pxB > rB) rB = pxB;
+            if (pyB < tB) tB = pyB;
+            if (pyB > btB) btB = pyB;
+            var nbB;
+            if (pxB > 0) { nbB = idxB - 1; if (!seenBright[nbB] && brightMask[nbB]) { seenBright[nbB] = 1; stackBright[spB++] = nbB; } }
+            if (pxB < w - 1) { nbB = idxB + 1; if (!seenBright[nbB] && brightMask[nbB]) { seenBright[nbB] = 1; stackBright[spB++] = nbB; } }
+            if (pyB > 0) { nbB = idxB - w; if (!seenBright[nbB] && brightMask[nbB]) { seenBright[nbB] = 1; stackBright[spB++] = nbB; } }
+            if (pyB < h - 1) { nbB = idxB + w; if (!seenBright[nbB] && brightMask[nbB]) { seenBright[nbB] = 1; stackBright[spB++] = nbB; } }
+          }
+          if (areaB < minBrightArea) continue;
+          var bwB = rB - lB + 1, bhB = btB - tB + 1;
+          var fillB = areaB / (bwB * bhB);
+          var aspectB = bwB / bhB;
+          if (fillB < 0.45 || aspectB < 1.8 || aspectB > 12) continue;
+          if (tB > h * 0.25 || lB > w * 0.45 || bwB < w * 0.3) continue;
+          if (areaB > brightBestArea) {
+            brightBestArea = areaB;
+            brightBest = { x0: lB, y0: tB, x1: rB + 1, y1: btB + 1, area: areaB, fill: fillB, aspect: aspectB };
+          }
+        }
+        if (brightBest) {
+          var scanY = h - 1;
+          var spanB = brightBest.x1 - brightBest.x0;
+          while (scanY >= 0) {
+            var redCount = 0;
+            var rowBase = scanY * w;
+            for (var sxB = brightBest.x0; sxB < brightBest.x1; sxB++) {
+              var idxR = rowBase + sxB;
+              if (R[idxR] > 110 && R[idxR] > G[idxR] * 1.45 && R[idxR] > B[idxR] * 1.3) redCount++;
+            }
+            if (redCount / spanB >= 0.5) scanY--;
+            else break;
+          }
+          var bottomB = scanY + 1;
+          var rimThickness = h - bottomB;
+          var fwB = brightBest.x1 - brightBest.x0;
+          var fhB = bottomB - brightBest.y0;
+          if (rimThickness >= Math.max(2, Math.round(h * 0.01)) &&
+              fhB > h * 0.35 && fwB > w * 0.35) {
+            var ratioB = fwB / fhB;
+            if (ratioB >= opts.minRatio && ratioB <= opts.maxRatio) {
+              brightBest.y1 = bottomB;
+              brightBest.fullLabel = true;
+              return brightBest;
+            }
+          }
+        }
+      }
       return best;
     })();
 
@@ -1157,6 +1230,11 @@
           if (pfCand) { best = pfCand; usedSeed = 'banner'; }
         }
       }
+    } else if (switchBanner && switchBanner.fullLabel) {
+      // Same-colour red rim fallback: the banner component and scanned bottom
+      // rim already describe the printed label bounds.
+      var redBannerCand = scoreRect(switchBanner.x0, switchBanner.y0, switchBanner.x1, switchBanner.y1);
+      if (redBannerCand) { best = redBannerCand; usedSeed = 'red-banner'; }
     }
 
     var bx0 = best.x0, bx1 = best.x1, by0 = best.y0, by1 = best.y1;
