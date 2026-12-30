@@ -18,7 +18,7 @@
     {
       "fixture": "the-wanderer.png",
       "source": "the-wanderer-frankensteins-creature-physical-retail-release-asia-multi-language-nintendo-switch-cover-www.limitedgamenews.com_.jpg",
-      "title": "real cover the-wanderer\u2026: full-bleed artwork is kept whole",
+      "title": "real cover the-wanderer…: full-bleed artwork is kept whole",
       "full": true,
       "profile": "switch"
     },
@@ -38,7 +38,7 @@
     {
       "fixture": "remothered-broken-porcelain.png",
       "source": "Remothered-Broken-Porcelain---Nintendo-Switch.jpeg",
-      "title": "real cover Remothered-Broken-Porcelain\u2026: keeps full bottom artwork",
+      "title": "real cover Remothered-Broken-Porcelain…: keeps full bottom artwork",
       "box": [
         4,
         22,
@@ -57,6 +57,19 @@
         25,
         490,
         816
+      ],
+      "tolerancePx": 4,
+      "profile": "switch"
+    },
+    {
+      "fixture": "s-l960.png",
+      "source": "s-l960.jpg",
+      "title": "real cover s-l960.jpg: suppresses wooden tabletop and crops printed label",
+      "box": [
+        102,
+        83,
+        524,
+        763
       ],
       "tolerancePx": 4,
       "profile": "switch"

@@ -257,6 +257,38 @@ function largePackshot() {
   });
 }
 
+/* Colourful physical case on a saturated wood-grain tabletop. The table fills
+ * all four image borders with a single coherent hue and luma grain, so naive
+ * saturation scoring treats the whole table as artwork. */
+function woodTableCase() {
+  const w = 600, h = 840;
+  const art = { x0: 110, y0: 100, x1: 510, y1: 740 };
+  const shell = { x0: 90, y0: 80, x1: 530, y1: 760 };
+  const rnd = prng(777);
+  return makeImage(w, h, (x, y) => {
+    if (x >= art.x0 && x < art.x1 && y >= art.y0 && y < art.y1) {
+      return artPixel(x, y, 400, 640, 101);
+    }
+    if (x >= shell.x0 && x < shell.x1 && y >= shell.y0 && y < shell.y1) {
+      const dx = Math.min(x - shell.x0, shell.x1 - 1 - x);
+      const dy = Math.min(y - shell.y0, shell.y1 - 1 - y);
+      const edge = Math.min(dx, dy);
+      let g = 150 + 14 * Math.sin((x - shell.x0) * 0.12) + 8 * Math.sin(y * 0.06) + (rnd() - 0.5) * 5;
+      if (edge < 3) g = 65;
+      else if (edge < 8) g = 205;
+      else if (dx < 15 && (y + (x - shell.x0)) % 53 < 4) g = 225;
+      g = clampByte(g);
+      return [g, g + 2, g + 4];
+    }
+    const wave = Math.sin(y * 0.014) * 1.6;
+    const grain = Math.sin(x * 0.21 + wave) * 0.12 +
+                  Math.sin(x * 0.47 + y * 0.006 + wave * 0.7) * 0.06 +
+                  Math.sin(x * 0.09 + 1.2) * 0.05;
+    const v = 0.78 + grain + (rnd() - 0.5) * 0.02;
+    return [clampByte(232 * v + 8), clampByte(150 * v + 4), clampByte(85 * v + 2)];
+  });
+}
+
 /* Monochrome manga-style cover with a red Switch corner, sitting inside a
  * white/clear plastic case on a white backdrop. The dark neutral artwork edges
  * must win over the outer plastic rim, helped by the red top-left anchor. */
@@ -353,6 +385,14 @@ test('pale-topped cover: does not mistake a light artwork top for backdrop', () 
   const res = detectSwitch(img);
   assert.equal(res.isFull, false);
   assertBox(cropPx(res, img.width, img.height), { x0: 20, y0: 34, x1: 500, y1: 816 }, 18, 'pale cover');
+});
+
+test('wood-grain tabletop backdrop is suppressed instead of extending the crop', () => {
+  const img = woodTableCase();
+  const res = detectSwitch(img);
+  assert.equal(res.isFull, false);
+  assertBox(cropPx(res, img.width, img.height), { x0: 110, y0: 100, x1: 510, y1: 740 }, 4, 'wood tabletop');
+  assert.ok(res.debug.backdropMask && res.debug.backdropMask.fraction > 0.2, 'wood backdrop was detected');
 });
 
 test('monochrome cover: red Switch corner anchors crop inside clear plastic', () => {

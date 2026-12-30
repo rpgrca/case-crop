@@ -8,12 +8,14 @@
  *   2. Candidate edges come from a coarse grid plus edge/content-step peaks.
  *   3. Extra seed: union bounding box of large blobs in a saturation mask
  *      (great for colourful covers on black, speckled or neutral backdrops).
- *   4. Red-pixel clustering finds the Switch corner logo/banner and anchors
+ *   4. A large, hue-coherent, textured border backdrop such as a wooden
+ *      tabletop is masked out so it cannot outrank the printed cover.
+ *   5. Red-pixel clustering finds the Switch corner logo/banner and anchors
  *      the top-left corner to the printed artwork edge.
- *   5. A red plastic case rim is masked as backdrop; on Switch 2 covers the
+ *   6. A red plastic case rim is masked as backdrop; on Switch 2 covers the
  *      pure-red full-width top banner plus the rim's inner edge give the label
  *      bounds directly.
- *   6. Score rectangles by mean artwork saturation, boundary evidence, a 5:8
+ *   7. Score rectangles by mean artwork saturation, boundary evidence, a 5:8
  *      aspect prior and area, then refine each side to working-pixel accuracy.
  *
  * Pure, dependency-free JavaScript. Works in the browser
@@ -46,6 +48,8 @@
     minRatio: 0.42,      // allowed crop aspect-ratio range
     maxRatio: 1.08,
     profileId: 'generic',
+    // Suppress large, hue-coherent, textured border backdrops (e.g. wood tables).
+    backdropSuppression: true,
     // Optional platform features; profiles opt into these explicitly.
     switchRedLogoAnchor: false,
     switch2RedBanner: false,
@@ -364,6 +368,89 @@
     var meanGrad = boxBlur(gradMag, w, h, 1);
     var meanSat = boxBlur(sat, w, h, 2);
 
+    /* A large, coherently coloured, textured backdrop connected to the image
+     * borders (for example a wooden tabletop) is not artwork. Mask it out so
+     * its saturation and grain do not compete with the printed cover. The
+     * border must be strongly hue-coherent and saturated, and the masked
+     * region must be textured and leave most of the image visible; ordinary
+     * neutral studio packshots and multicoloured full-bleed covers stay
+     * untouched. */
+    var backdropMask = (function () {
+      if (!opts.backdropSuppression) return null;
+      var ring = Math.max(2, Math.round(Math.min(w, h) * 0.025));
+      var sumW = 0, sumX = 0, sumY = 0, borderCount = 0;
+      var x, y, i;
+      for (y = 0; y < h; y++) {
+        var topOrBottom = y < ring || y >= h - ring;
+        for (x = 0; x < w; x++) {
+          if (!topOrBottom && x >= ring && x < w - ring) continue;
+          borderCount++;
+          var idx = y * w + x;
+          if (sat[idx] < 0.12) continue;
+          var br = R[idx], bg = G[idx], bb = B[idx];
+          var bhx = br - 0.5 * (bg + bb);
+          var bhy = 0.8660254 * (bg - bb);
+          var bmag = Math.sqrt(bhx * bhx + bhy * bhy);
+          if (bmag < 1e-6) continue;
+          var weight = sat[idx];
+          sumW += weight;
+          sumX += (bhx / bmag) * weight;
+          sumY += (bhy / bmag) * weight;
+        }
+      }
+      if (borderCount === 0 || sumW === 0) return null;
+      var borderSat = sumW / borderCount;
+      var resultant = Math.sqrt(sumX * sumX + sumY * sumY);
+      var coherence = resultant / sumW;
+      if (borderSat < 0.32 || coherence < 0.92) return null;
+      var mx = sumX / resultant, my = sumY / resultant;
+      var similar = new Uint8Array(N);
+      for (i = 0; i < N; i++) {
+        if (sat[i] < 0.16) continue;
+        var sr = R[i], sg = G[i], sb = B[i];
+        var shx = sr - 0.5 * (sg + sb);
+        var shy = 0.8660254 * (sg - sb);
+        var smag = Math.sqrt(shx * shx + shy * shy);
+        if (smag < 1e-6) continue;
+        if ((shx / smag) * mx + (shy / smag) * my > 0.866) similar[i] = 1;
+      }
+      var mask = new Uint8Array(N);
+      var stack = new Int32Array(N);
+      var sp = 0;
+      function seed(idx) {
+        if (similar[idx] && !mask[idx]) { mask[idx] = 1; stack[sp++] = idx; }
+      }
+      for (y = 0; y < h; y++) {
+        var edgeY = y < ring || y >= h - ring;
+        for (x = 0; x < w; x++) {
+          if (!edgeY && x >= ring && x < w - ring) continue;
+          seed(y * w + x);
+        }
+      }
+      var area = 0, texture = 0;
+      while (sp > 0) {
+        var cur = stack[--sp];
+        area++;
+        texture += localStd[cur];
+        var px = cur % w, py = (cur / w) | 0;
+        var nb;
+        if (px > 0) { nb = cur - 1; if (similar[nb] && !mask[nb]) { mask[nb] = 1; stack[sp++] = nb; } }
+        if (px < w - 1) { nb = cur + 1; if (similar[nb] && !mask[nb]) { mask[nb] = 1; stack[sp++] = nb; } }
+        if (py > 0) { nb = cur - w; if (similar[nb] && !mask[nb]) { mask[nb] = 1; stack[sp++] = nb; } }
+        if (py < h - 1) { nb = cur + w; if (similar[nb] && !mask[nb]) { mask[nb] = 1; stack[sp++] = nb; } }
+      }
+      var frac = area / N;
+      var meanTexture = area > 0 ? texture / area : 0;
+      if (frac < 0.06 || frac > 0.72 || meanTexture < 0.015) return null;
+      return {
+        mask: mask,
+        pixels: area,
+        fraction: round4(frac),
+        coherence: round4(coherence),
+        borderSat: round4(borderSat)
+      };
+    })();
+
     /* A red plastic case forms a broad, low-fill frame of slightly pinker red
      * around the printed label. Treat that frame as non-artwork backdrop. */
     var plasticFrame = !opts.redPlasticFrame ? null : (function () {
@@ -549,7 +636,7 @@
     // plastic and neutral backdrops score low even when they have highlights.
     var artMap = new Float32Array(N);
     for (i = 0; i < N; i++) {
-      if (plasticFrame && plasticFrame.mask[i]) {
+      if ((plasticFrame && plasticFrame.mask[i]) || (backdropMask && backdropMask.mask[i])) {
         meanSat[i] = 0;
         content[i] = 0;
         artMap[i] = 0;
@@ -1092,7 +1179,13 @@
         profileId: opts.profileId,
         anchor: switchAnchor,
         banner: switchBanner,
-        plasticFrame: plasticFrame ? { top: plasticFrame.top, bottom: plasticFrame.bottom, left: plasticFrame.left, right: plasticFrame.right } : null
+        plasticFrame: plasticFrame ? { top: plasticFrame.top, bottom: plasticFrame.bottom, left: plasticFrame.left, right: plasticFrame.right } : null,
+        backdropMask: backdropMask ? {
+          pixels: backdropMask.pixels,
+          fraction: backdropMask.fraction,
+          coherence: backdropMask.coherence,
+          borderSat: backdropMask.borderSat
+        } : null
       }
     };
   }
