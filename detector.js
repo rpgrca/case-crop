@@ -38,6 +38,7 @@
     targetRatio: 0.625,  // 5:8, standard digital Switch cover art
     fullPrior: 0.04,     // small bonus for "no crop needed"
     evidenceWeight: 0.25,
+    lineWeight: 0.3,     // continuous-edge support along each cropped side
     cutPenalty: 0.6,
     areaWeight: 0.25,
     aspectWeight: 0.4,
@@ -703,6 +704,27 @@
       }
     }
 
+    // Prefix counts of strong edge pixels along each candidate boundary line.
+    // Printed label borders are continuous lines; internal artwork edges are
+    // usually shorter or intermittent. Used as a separate continuity prior.
+    var edgeLineThreshold = 0.05;
+    var edgeLineXPref = new Float32Array((w + 1) * (h + 1));
+    var edgeLineYPref = new Float32Array((h + 1) * (w + 1));
+    for (x = 1; x < w; x++) {
+      var runLX = 0, srcLX = x * h, dstLX = x * (h + 1);
+      for (y = 0; y < h; y++) {
+        if (edgeX[srcLX + y] > edgeLineThreshold) runLX++;
+        edgeLineXPref[dstLX + y + 1] = runLX;
+      }
+    }
+    for (y = 1; y < h; y++) {
+      var runLY = 0, srcLY = y * w, dstLY = y * (w + 1);
+      for (x = 0; x < w; x++) {
+        if (edgeY[srcLY + x] > edgeLineThreshold) runLY++;
+        edgeLineYPref[dstLY + x + 1] = runLY;
+      }
+    }
+
     var edgeProfileX = new Float32Array(w + 1);
     for (x = 1; x < w; x++) {
       var pxb = x * (h + 1);
@@ -849,6 +871,19 @@
       return clamp01(((edgeYPref[yb + to] - edgeYPref[yb + from]) / (to - from) - 0.012) / 0.1);
     }
 
+    function lineSupport(which, pos, from, to) {
+      if (to <= from) return 0;
+      var frac;
+      if (which === 'left' || which === 'right') {
+        var xb = pos * (h + 1);
+        frac = (edgeLineXPref[xb + to] - edgeLineXPref[xb + from]) / (to - from);
+      } else {
+        var yb = pos * (w + 1);
+        frac = (edgeLineYPref[yb + to] - edgeLineYPref[yb + from]) / (to - from);
+      }
+      return clamp01((frac - 0.2) / 0.6);
+    }
+
     /* ---------- 5. Rectangle scoring -------------------------------------- */
     var fullMean = totalArt / N;
     var fullScore = fullMean + opts.areaWeight + opts.fullPrior;
@@ -883,28 +918,33 @@
         x0 + Math.min(mx, rw >> 2), y0 + Math.min(my, rh >> 2),
         x1 - Math.min(mx, rw >> 2), y1 - Math.min(my, rh >> 2));
 
-      var sumEv = 0, sumSup = 0, count = 0, weak = 0, val;
+      var sumEv = 0, sumSup = 0, sumLine = 0, count = 0, weak = 0, val;
       if (lInset) {
         val = sideEvidence.left[x0]; sumEv += val; count++; if (val < 0.3) weak++;
         sumSup += boundarySupport('left', x0, y0, y1);
+        sumLine += lineSupport('left', x0, y0, y1);
       }
       if (rInset) {
         val = sideEvidence.right[x1]; sumEv += val; count++; if (val < 0.3) weak++;
         sumSup += boundarySupport('right', x1, y0, y1);
+        sumLine += lineSupport('right', x1, y0, y1);
       }
       if (tInset) {
         val = sideEvidence.top[y0]; sumEv += val; count++; if (val < 0.3) weak++;
         sumSup += boundarySupport('top', y0, x0, x1);
+        sumLine += lineSupport('top', y0, x0, x1);
       }
       if (bInset) {
         val = sideEvidence.bottom[y1]; sumEv += val; count++; if (val < 0.3) weak++;
         sumSup += boundarySupport('bottom', y1, x0, x1);
+        sumLine += lineSupport('bottom', y1, x0, x1);
       }
 
       // Evidence is summed over four slots, so leaving one side uncropped
       // cannot inflate the average of the sides that were cropped.
       var avgEv = sumEv / 4;
       var supportAvg = count ? sumSup / count : 0;
+      var lineAvg = sumLine / 4;
       var ev = 0.8 * avgEv + 0.2 * supportAvg;
 
       var anchorBonus = 0;
@@ -917,6 +957,7 @@
       }
       var score = innerC +
                   opts.evidenceWeight * ev +
+                  opts.lineWeight * lineAvg * clamp01((0.35 - outsideC) / 0.2) +
                   opts.aspectWeight * aspectFit +
                   opts.areaWeight * (rectArea / N) -
                   opts.cutPenalty * outsideC * outsideFrac -

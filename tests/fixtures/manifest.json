@@ -73,6 +73,19 @@
       ],
       "tolerancePx": 4,
       "profile": "switch"
+    },
+    {
+      "fixture": "hyrule-warriors-definitive-edition.png",
+      "source": "Hyrule-Warriors-DefinitiveEdition-NintendoSwitchFactorySealed.jpg",
+      "title": "real cover Hyrule Warriors Definitive Edition: pale artwork margins reach the printed label border",
+      "box": [
+        165,
+        22,
+        655,
+        818
+      ],
+      "tolerancePx": 4,
+      "profile": "switch"
     }
   ]
 }
