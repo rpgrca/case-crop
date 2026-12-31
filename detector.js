@@ -443,6 +443,21 @@
       var frac = area / N;
       var meanTexture = area > 0 ? texture / area : 0;
       if (frac < 0.06 || frac > 0.72 || meanTexture < 0.015) return null;
+      var sideTop = 0, sideBottom = 0, sideLeft = 0, sideRight = 0;
+      for (x = 0; x < w; x++) {
+        if (mask[x]) sideTop++;
+        if (mask[(h - 1) * w + x]) sideBottom++;
+      }
+      for (y = 0; y < h; y++) {
+        if (mask[y * w]) sideLeft++;
+        if (mask[y * w + w - 1]) sideRight++;
+      }
+      var coveredSides = 0;
+      if (sideTop / w >= 0.2) coveredSides++;
+      if (sideBottom / w >= 0.2) coveredSides++;
+      if (sideLeft / h >= 0.2) coveredSides++;
+      if (sideRight / h >= 0.2) coveredSides++;
+      if (coveredSides < 3) return null;
       return {
         mask: mask,
         pixels: area,
@@ -700,6 +715,11 @@
             }
           }
         }
+      }
+      if (best && best.x0 <= w * 0.015 && best.x1 >= w * 0.985 &&
+          best.y0 <= h * 0.015 && best.y1 >= h * 0.04 && best.y1 <= h * 0.35 &&
+          best.aspect >= 4) {
+        best.fullLabelSheet = true;
       }
       return best;
     })();
@@ -1235,6 +1255,11 @@
       // rim already describe the printed label bounds.
       var redBannerCand = scoreRect(switchBanner.x0, switchBanner.y0, switchBanner.x1, switchBanner.y1);
       if (redBannerCand) { best = redBannerCand; usedSeed = 'red-banner'; }
+    }
+
+    if (switchBanner && switchBanner.fullLabelSheet) {
+      best = { score: fullScore, x0: 0, y0: 0, x1: w, y1: h, isFull: true };
+      usedSeed = 'full-label';
     }
 
     var bx0 = best.x0, bx1 = best.x1, by0 = best.y0, by1 = best.y1;

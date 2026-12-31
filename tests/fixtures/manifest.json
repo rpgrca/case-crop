@@ -86,6 +86,13 @@
       ],
       "tolerancePx": 4,
       "profile": "switch"
+    },
+    {
+      "fixture": "batman-legacy-of-the-dark-knight.png",
+      "source": "batman-legacy-of-the-dark-knight.jpg",
+      "title": "real cover Batman Legacy of the Dark Knight: already-cropped Switch 2 label is kept whole",
+      "full": true,
+      "profile": "switch"
     }
   ]
 }
