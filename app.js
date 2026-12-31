@@ -547,7 +547,8 @@
     };
   }
 
-  function handleFiles(inputFiles) {
+  function handleFiles(inputFiles, options) {
+    options = options || {};
     var files = Array.prototype.slice.call(inputFiles || []);
     if (!files.length) return;
 
@@ -591,6 +592,7 @@
 
     renderTabs();
     if (wasLanding) syncActiveDocUI(activeDoc());
+    else if (options.activateNew) selectDoc(newDocs[0].id);
     else updateQueueUI();
 
     if (!state.queueRunning) {
@@ -1672,7 +1674,7 @@
     }
     if (!files.length) return;
     e.preventDefault();
-    handleFiles(files);
+    handleFiles(files, { activateNew: true });
   });
 
   /* Keep the stage crisp when the layout changes */
