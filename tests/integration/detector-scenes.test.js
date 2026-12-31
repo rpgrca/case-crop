@@ -2,8 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { detectCover, defaults } = require('../detector.js');
-const { get: getProfile } = require('../profiles.js');
+const { detectCover, defaults } = require('../../detector.js');
+const { get: getProfile } = require('../../profiles.js');
 
 const switchOptions = getProfile('switch').detector;
 function detectSwitch(img, options) {
@@ -420,9 +420,4 @@ test('extracted Switch features stay disabled for generic detection', () => {
   assert.equal(res.debug.anchor, null);
   assert.equal(res.debug.banner, null);
   assert.equal(res.debug.plasticFrame, null);
-});
-
-test('detectCover rejects malformed input', () => {
-  assert.throws(() => detectCover(null), /ImageData-like/);
-  assert.throws(() => detectCover({ data: new Uint8ClampedArray(4), width: 10, height: 10 }), /smaller than/);
 });

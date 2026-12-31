@@ -4,9 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { detectCover } = require('../detector.js');
-const { get: getProfile } = require('../profiles.js');
-const { decodePng } = require('./png.js');
+const { detectCover } = require('../../detector.js');
+const { get: getProfile } = require('../../profiles.js');
+const { decodePng } = require('../png.js');
 
 /*
  * Real-image regression fixtures, downscaled to the detector's 840 px working
@@ -14,7 +14,7 @@ const { decodePng } = require('./png.js');
  * added with the review page's "Promote to fixture" action.
  */
 
-const FIXTURES = path.join(__dirname, 'fixtures');
+const FIXTURES = path.join(__dirname, '..', 'fixtures');
 const manifest = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'manifest.json'), 'utf8'));
 
 function cropPx(res, width, height) {
