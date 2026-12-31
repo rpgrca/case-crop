@@ -1,5 +1,84 @@
 # TODO — Make CaseCrop configurable and multi-platform
 
+## Next — Split Switch-specific detector features into modules
+
+### Goal
+
+Keep the generic detector focused on reusable cover-detection logic and move
+all Switch/Switch 2 colour and logo rules into a separate feature module, with
+no behavior changes to the current Switch profile.
+
+### Target file layout
+
+- `detector.js` — generic detector, scoring and refinement plus a small feature
+  provider registry/hook interface. No Switch colour or branding logic.
+- `detector-switch.js` — UMD module registered as the `switch` feature
+  provider. Contains:
+  - red plastic case-rim masking (`redPlasticFrame`)
+  - Switch red corner-logo anchor (`switchRedLogoAnchor`)
+  - Switch 2 top-banner detection (`switch2RedBanner`)
+  - same-colour red label/rim fallback and already-cropped Switch 2 label
+    detection (`fullLabelSheet`)
+- `profiles.js` — declarative profile data only. Add
+  `featureProvider: 'switch'` to the `switch` detector config; keep Switch
+  flags/settings there as profile configuration.
+- `detector-utils.js` (optional follow-up) — shared low-level helpers such as
+  flood fill/connected components, box blur, integral images and resampling,
+  to remove duplication between core and platform modules.
+
+### Feature hook contract
+
+- Generic `detectCover(imageData, options)` resolves an optional feature
+  provider from `opts.featureProvider` (registered by name) or an injected
+  provider object.
+- `analyze(context)` runs after base pixel features are computed and returns:
+  - artwork/backdrop masks to zero out
+  - optional top-left anchor box
+  - optional Switch 2 banner/label metadata
+  - extra candidate edge positions
+- `scoreAdjustment(context)` supplies the optional anchor bonus.
+- `postProcess(context)` handles provider-specific crop overrides (Switch 2
+  banner/rim cases and already-cropped Switch 2 labels).
+- Preserve diagnostic fields (`debug.anchor`, `debug.banner`,
+  `debug.plasticFrame`) so existing tests and the review tooling keep working.
+- With no provider (generic detection), all Switch-specific debug fields remain
+  `null/false` and no Switch heuristics run.
+
+### Implementation steps
+
+- [ ] Add a small feature-provider registry and hook dispatch to `detector.js`
+      without changing generic scoring behavior.
+- [ ] Create `detector-switch.js` (UMD for browser + Node) and move the four
+      Switch-specific feature blocks and their post-processing branches there.
+- [ ] Replace inline Switch branches in `detector.js` with generic calls to
+      masks, anchor positions/bonus, candidate seeds and post-processing hooks.
+- [ ] Update `profiles.js` to reference `featureProvider: 'switch'` on the
+      existing Switch profile; keep only `switch` in the visible profile list.
+- [ ] Wire script/load order in browser and Node:
+  - `index.html`: `profiles.js` → `detector.js` → `detector-switch.js` → `app.js`
+  - `tests/review.html`: add `detector-switch.js`
+  - `scripts/samples-server.mjs`: serve `detector-switch.js` as a static file
+  - Node callers (`tests/detector.test.js`, `tests/real-images.test.js`,
+    `scripts/test-samples.mjs`, scripts/samples-server.mjs) require the module
+    before running Switch-profile checks.
+- [ ] Update `README.md` architecture/file table to document the core vs
+      platform module split.
+- [ ] Verify:
+  - `npm test` remains 22/22.
+  - `npm run test:samples` remains 26/26 with 0 px drift.
+  - generic detection still reports no Switch anchors/banners/frames.
+  - Switch fixtures and browser app/review page produce identical crops.
+- [ ] Optional follow-up: extract shared image/component helpers into
+      `detector-utils.js` once the platform split is stable.
+
+### Acceptance criteria
+
+- Switch-specific detection code lives only in `detector-switch.js` (with only
+  profile configuration/copy in `profiles.js`).
+- Adding another platform requires a new provider module plus profile entry,
+  not edits to core detector heuristics.
+- No crop behavior changes for any existing Switch fixture or sample.
+
 ## Progress — 2026-12-30
 
 - [x] Renamed repository folder/package to `case-crop` and branded the current profile as `CaseCrop/Switch`.
