@@ -6,6 +6,14 @@ Platform behavior is configured through profiles in `profiles.js`. The current p
 
 No build step, no dependencies, no backend. Images are processed entirely in the browser and never uploaded.
 
+**Highlights**
+- 100% client-side — photos and scans never leave the browser.
+- Multi-image tabs with paste, drag/drop and browse support.
+- Automatic printed-cover detection with manual corner fine-tuning.
+- Profile-based platform rules, starting with **CaseCrop/Switch** (Switch / Switch 2).
+- Per-tab ratio lock, output filename and PNG/JPEG/WebP saving.
+- Works offline and on static hosts; only vanilla HTML, CSS and JavaScript.
+
 ## Run it
 
 Open `index.html` directly, or serve the folder locally:
@@ -136,3 +144,7 @@ For quick experiments, pass overrides directly:
 ```js
 CoverDetector.detectCover(imageData, { aspectWeight: 0.3 })
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
