@@ -93,6 +93,13 @@
       "title": "real cover Batman Legacy of the Dark Knight: already-cropped Switch 2 label is kept whole",
       "full": true,
       "profile": "switch"
+    },
+    {
+      "fixture": "kirby-star-allies.png",
+      "source": "kirby-star-allies.jpg",
+      "title": "real cover Kirby Star Allies: already-cropped low-resolution cover is kept whole despite pale bottom band",
+      "full": true,
+      "profile": "switch"
     }
   ]
 }

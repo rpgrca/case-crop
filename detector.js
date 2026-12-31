@@ -51,6 +51,7 @@
     profileId: 'generic',
     // Suppress large, hue-coherent, textured border backdrops (e.g. wood tables).
     backdropSuppression: true,
+    fullBleedBorder: true, // keep artwork already flush on all four sides
     // Optional platform features; profiles opt into these explicitly.
     switchRedLogoAnchor: false,
     switch2RedBanner: false,
@@ -743,6 +744,70 @@
       artMap[i] = clamp01((meanSat[i] - 0.065) / 0.27);
     }
 
+    // Images that already are printed cover art usually have colourful,
+    // varied artwork along all four borders rather than a neutral plastic rim
+    // or a hue-coherent tabletop. Preserve them whole even when a pale band at
+    // one edge would otherwise make a tighter inner rectangle score higher.
+    var fullBleedCover = null;
+    if (opts.fullBleedBorder) {
+      var artRing = Math.max(2, Math.round(Math.min(w, h) * 0.02));
+      var ringN = 0, ringArt = 0, ringLow = 0;
+      var sideArt = [0, 0, 0, 0];
+      var hueW = 0, hueX = 0, hueY = 0;
+      var ry, rx, ri;
+      function addRingPixel(ix, side) {
+        ringN++;
+        var av = artMap[ix];
+        ringArt += av;
+        if (av < 0.1) ringLow++;
+        sideArt[side] += av;
+        var rr = R[ix], gg = G[ix], bb = B[ix];
+        var hx = rr - 0.5 * (gg + bb);
+        var hy = 0.8660254 * (gg - bb);
+        var mag = Math.sqrt(hx * hx + hy * hy);
+        if (sat[ix] >= 0.12 && mag > 1e-6) {
+          var ww = sat[ix];
+          hueW += ww;
+          hueX += (hx / mag) * ww;
+          hueY += (hy / mag) * ww;
+        }
+      }
+      for (ry = 0; ry < h; ry++) {
+        var inTopBottom = ry < artRing || ry >= h - artRing;
+        for (rx = 0; rx < w; rx++) {
+          if (inTopBottom) {
+            addRingPixel(ry * w + rx, ry < artRing ? 0 : 1);
+          } else if (rx < artRing) {
+            addRingPixel(ry * w + rx, 2);
+          } else if (rx >= w - artRing) {
+            addRingPixel(ry * w + rx, 3);
+          }
+        }
+      }
+      if (ringN > 0 && hueW > 0) {
+        var borderArt = ringArt / ringN;
+        var lowArtFrac = ringLow / ringN;
+        var hueCoherence = Math.sqrt(hueX * hueX + hueY * hueY) / hueW;
+        var topMean = sideArt[0] / (w * artRing);
+        var bottomMean = sideArt[1] / (w * artRing);
+        var leftMean = sideArt[2] / (h * artRing);
+        var rightMean = sideArt[3] / (h * artRing);
+        var minSide = Math.min(topMean, bottomMean, leftMean, rightMean);
+        var imgRatio = w / h;
+        if (borderArt >= 0.35 && lowArtFrac <= 0.35 && hueCoherence <= 0.75 &&
+            minSide >= 0.2 && imgRatio >= opts.targetRatio * 0.7 &&
+            imgRatio <= opts.targetRatio * 1.5) {
+          fullBleedCover = {
+            borderArt: round4(borderArt),
+            lowArtFraction: round4(lowArtFrac),
+            hueCoherence: round4(hueCoherence),
+            minSide: round4(minSide),
+            aspect: round4(imgRatio)
+          };
+        }
+      }
+    }
+
     var stride = w + 1;
     var cInt = buildIntegral(content, w, h);
     var artInt = buildIntegral(artMap, w, h);
@@ -1257,7 +1322,10 @@
       if (redBannerCand) { best = redBannerCand; usedSeed = 'red-banner'; }
     }
 
-    if (switchBanner && switchBanner.fullLabelSheet) {
+    if (fullBleedCover) {
+      best = { score: fullScore, x0: 0, y0: 0, x1: w, y1: h, isFull: true };
+      usedSeed = 'full-bleed-border';
+    } else if (switchBanner && switchBanner.fullLabelSheet) {
       best = { score: fullScore, x0: 0, y0: 0, x1: w, y1: h, isFull: true };
       usedSeed = 'full-label';
     }
@@ -1321,6 +1389,7 @@
         satScore: satScore,
         satCandidateAccepted: usedSeed === 'saturation',
         profileId: opts.profileId,
+        fullBleedCover: fullBleedCover,
         anchor: switchAnchor,
         banner: switchBanner,
         plasticFrame: plasticFrame ? { top: plasticFrame.top, bottom: plasticFrame.bottom, left: plasticFrame.left, right: plasticFrame.right } : null,
