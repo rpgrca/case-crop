@@ -32,7 +32,8 @@ documentation changes.
 
 ## Important repository rules
 
-- **Never push** (`git push` is forbidden without exception).
+- **Never push by default.** Pushing is always done manually by the user unless
+  the user explicitly grants permission after you ask for that specific push.
 - **Never create a commit unless the user explicitly requests that commit.**
 - Keep `npm test` dependency-free and CI-safe using committed tests/fixtures.
 - Local sample images, `tests/samples/<profile>/expected.json` and `.cache/`
